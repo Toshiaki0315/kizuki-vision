@@ -44,6 +44,8 @@ export interface ImageResult {
 export interface AnalysisResult {
   fit: FitResult;
   images: ImageResult[];
+  /** Width / height of the source images (the maps are square). */
+  aspect?: number;
 }
 
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -54,6 +56,7 @@ export function createEngine(invoke: InvokeFn) {
     projectRoot: () => invoke("project_root", undefined) as Promise<string>,
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
+    openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),
     analyzeAll: (method: string, dataset: string, size: number) =>
       request<AnalysisResult>({ cmd: "analyze_all", method, dataset, size }),
   };

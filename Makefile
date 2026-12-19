@@ -1,4 +1,4 @@
-.PHONY: dev app dmg test test-py test-ts test-rs lint setup-py samples compare check-licenses
+.PHONY: dev app dmg test test-py test-ts test-rs lint setup-py samples screws compare check-licenses
 
 APP_BUNDLE := src-tauri/target/release/bundle/macos/Kizuki-Vision.app
 DMG_DIR := src-tauri/target/release/bundle/dmg
@@ -34,6 +34,10 @@ test-py:
 
 samples:
 	.venv/bin/python -m tools.make_samples --out samples
+
+# 300-image screw dataset (320x240, ~40 MB, git-ignored).
+screws:
+	.venv/bin/python -m tools.make_screws --out samples
 
 compare:
 	@for d in samples/*/; do echo "## $$d"; .venv/bin/python -m methods.compare --train-dir $$d/train --test-dir $$d/test --format table; done

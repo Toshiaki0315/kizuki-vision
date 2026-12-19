@@ -31,3 +31,11 @@ describe("engine client", () => {
     await expect(engine.analyzeAll("x", "/d", 64)).rejects.toBe("Unknown method: x");
   });
 });
+
+describe("openFolder", () => {
+  it("asks the engine to open a folder", async () => {
+    const invoke = vi.fn().mockResolvedValue([]);
+    await createEngine(invoke).openFolder("/data/Screws");
+    expect(invoke).toHaveBeenCalledWith("engine_request", { payload: { cmd: "open_folder", path: "/data/Screws" } });
+  });
+});

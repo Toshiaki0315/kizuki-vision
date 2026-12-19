@@ -1,5 +1,6 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
 import { compareRow, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
+import { DatasetCatalog } from "../lib/datasets";
 import type { DatasetInfo, Engine, MethodInfo } from "../lib/engine";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
 import { ResultStore } from "../lib/results";
@@ -36,9 +37,10 @@ interface Refs {
 export class App {
   private lang: Lang;
   private root = "";
-  private datasets: DatasetInfo[] = [];
+  private readonly catalog: DatasetCatalog;
+  private notices: string[] = [];
   private methods: MethodInfo[] = [];
-  private datasetIdx = 0;
+  private datasetPath = "";
   private methodId = "";
   private imageIdx = 0;
   private session: Session | null = null;
@@ -58,9 +60,12 @@ export class App {
   constructor(
     private readonly host: HTMLElement,
     private readonly engine: Engine,
+    /** Shows a folder picker; resolves to the chosen folder or null. */
+    private readonly pickFolder: () => Promise<string | null> = async () => null,
   ) {
     this.lang = localStorage.getItem("kizuki.lang") === "en" ? "en" : "ja";
     this.store = new ResultStore(engine, SIZE);
+    this.catalog = new DatasetCatalog(engine, localStorage);
   }
 
   private t(key: MessageKey, vars?: Record<string, string | number>) {
@@ -72,15 +77,14 @@ export class App {
     try {
       this.root = await this.engine.projectRoot();
       const samples = `${this.root}/samples`;
-      [this.methods, this.datasets] = await Promise.all([
-        this.engine.listMethods(),
-        this.engine.listDatasets(samples),
-      ]);
-      if (this.datasets.length === 0) throw this.t("noDatasets", { root: samples });
+      const [methods, failed] = await Promise.all([this.engine.listMethods(), this.catalog.load(samples)]);
+      this.methods = methods;
+      this.notices = failed.map((f) => this.t("folderOpenFailed", { path: f.path, error: f.error }));
       this.methodId = (this.methods.find((m) => m.id === PREFERRED_METHOD) ?? this.methods[0]).id;
-      this.datasetIdx = Math.max(0, this.datasets.findIndex((d) => d.name === PREFERRED_DATASET));
+      const preferred = this.datasets.find((d) => d.name === PREFERRED_DATASET) ?? this.datasets[0];
+      this.datasetPath = preferred?.path ?? "";
       this.renderShell();
-      await this.analyze();
+      if (preferred) await this.analyze();
     } catch (e) {
       this.setError(e);
     }
@@ -89,6 +93,7 @@ export class App {
   // --- actions -----------------------------------------------------------
 
   private async analyze(): Promise<void> {
+    if (!this.dataset) return;
     const token = ++this.token;
     const method = this.methods.find((m) => m.id === this.methodId)!;
     this.loading = this.t("loadingFit", { method: localize(method.name, this.lang) });
@@ -115,6 +120,7 @@ export class App {
   }
 
   private async compareAll(): Promise<void> {
+    if (!this.dataset) return;
     const token = ++this.compareToken;
     const dataset = this.dataset.path;
     const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset));
@@ -164,8 +170,39 @@ export class App {
     void this.analyze();
   }
 
+  private get datasets(): DatasetInfo[] {
+    return this.catalog.entries.map((e) => e.info);
+  }
+
   private get dataset(): DatasetInfo {
-    return this.datasets[this.datasetIdx];
+    return this.datasets.find((d) => d.path === this.datasetPath) ?? this.datasets[0];
+  }
+
+  private selectDataset(path: string) {
+    this.datasetPath = path;
+    this.imageIdx = 0;
+    this.session = null;
+    this.cancelCompare();
+    this.renderShell();
+    if (this.dataset) void this.analyze();
+  }
+
+  private async openFolder() {
+    const folder = await this.pickFolder();
+    if (!folder) return;
+    try {
+      const added = await this.catalog.open(folder);
+      this.notices = [];
+      this.selectDataset(added[0].info.path);
+    } catch (e) {
+      this.notices = [this.t("folderOpenFailed", { path: folder, error: String(e) })];
+      this.renderShell();
+    }
+  }
+
+  private removeDataset() {
+    this.catalog.remove(this.datasetPath);
+    this.selectDataset(this.datasets[0]?.path ?? "");
   }
 
   // --- layout ------------------------------------------------------------
@@ -212,16 +249,25 @@ export class App {
       error: h("div", { class: "error", hidden: true }),
     };
 
-    const datasetSelect = h("select", { "aria-label": this.t("dataset") });
-    this.datasets.forEach((d, i) => datasetSelect.append(h("option", { value: i, selected: i === this.datasetIdx }, d.name)));
-    datasetSelect.addEventListener("change", () => {
-      this.datasetIdx = Number(datasetSelect.value);
-      this.imageIdx = 0;
-      this.cancelCompare();
-      this.renderDatasetInfo();
-      this.renderCompare();
-      void this.analyze();
-    });
+    const datasetSelect = h("select", { "aria-label": this.t("dataset"), disabled: this.datasets.length === 0 });
+    const current = this.dataset?.path;
+    for (const [source, label] of [["samples", "groupSamples"], ["added", "groupAdded"]] as const) {
+      const entries = this.catalog.entries.filter((e) => e.source === source);
+      if (entries.length === 0) continue;
+      datasetSelect.append(
+        h("optgroup", { label: this.t(label) },
+          ...entries.map((e) => h("option", { value: e.info.path, selected: e.info.path === current, title: e.info.path }, e.info.name)),
+        ),
+      );
+    }
+    datasetSelect.addEventListener("change", () => this.selectDataset(datasetSelect.value));
+    const isAdded = this.catalog.entries.some((e) => e.info.path === current && e.source === "added");
+    const folderButtons = h(
+      "div",
+      { class: "folder-buttons" },
+      h("button", { class: "small", onclick: () => void this.openFolder() }, this.t("openFolder")),
+      isAdded ? h("button", { class: "small", onclick: () => this.removeDataset() }, this.t("removeFolder")) : null,
+    );
 
     const view = (key: keyof typeof views, label: MessageKey) =>
       h("figure", { class: "view" }, views[key], h("figcaption", {}, this.t(label)));
@@ -242,6 +288,8 @@ export class App {
           { class: "panel side" },
           h("h2", {}, this.t("datasetPanel")),
           h("label", { class: "field" }, h("span", {}, this.t("dataset")), datasetSelect),
+          folderButtons,
+          ...this.notices.map((n) => h("div", { class: "notice" }, n)),
           this.refs.datasetInfo,
           h("h3", {}, this.t("method")),
           this.refs.methods,
@@ -295,9 +343,11 @@ export class App {
   }
 
   private renderDatasetInfo() {
-    const d = this.datasets[this.datasetIdx];
+    const d = this.dataset;
     this.refs.datasetInfo.replaceChildren(
-      ...(d ? [h("div", {}, this.t("trainCount", { n: d.train_count })), h("div", {}, this.t("testCount", { n: d.test.length }))] : []),
+      ...(d
+        ? [h("div", {}, this.t("trainCount", { n: d.train_count })), h("div", {}, this.t("testCount", { n: d.test.length }))]
+        : [h("div", { class: "notice" }, this.t("noDatasetsHint"))]),
     );
   }
 
@@ -381,13 +431,14 @@ export class App {
       `${this.t("viewPanel")} — ${ev.image.image}`,
       ev.image.expected ? h("span", { class: "muted" }, `  (${this.t("expected")}: ${ev.image.expected})`) : "",
     );
-    drawHeatmap(this.refs.views.heatmap, ev.image.anomaly_map, width, height);
+    const aspect = s.result.aspect ?? 1;
+    drawHeatmap(this.refs.views.heatmap, ev.image.anomaly_map, width, height, aspect);
     const token = this.token;
     const imageIdx = this.imageIdx;
     void decodePng(ev.image.input_png).then((input) => {
       if (token !== this.token || imageIdx !== this.imageIdx) return;
-      drawInput(this.refs.views.input, input);
-      drawDetected(this.refs.views.detected, input, ev.judgement.mask, ev.judgement.bboxes, this.showGt ? ev.image.gt_mask : null);
+      drawInput(this.refs.views.input, input, aspect);
+      drawDetected(this.refs.views.detected, input, ev.judgement.mask, ev.judgement.bboxes, this.showGt ? ev.image.gt_mask : null, aspect);
     });
 
     // Metrics for the selected image.

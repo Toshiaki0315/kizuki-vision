@@ -126,3 +126,58 @@ def test_serve_processes_json_lines():
     lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [(r.get("id"), r["ok"]) for r in lines] == [(1, True), (None, False), (2, False)]
     assert "JSON" in lines[1]["error"]
+
+
+def test_open_folder_accepts_a_dataset_folder(dataset):
+    res = _call(gs.EngineState(), cmd="open_folder", path=str(dataset))["result"]
+    assert [d["path"] for d in res] == [str(dataset)]
+    assert res[0]["name"] == dataset.name and res[0]["train_count"] == 4
+
+
+def test_open_folder_accepts_a_folder_of_datasets(dataset, tmp_path):
+    import shutil
+    root = tmp_path / "many"
+    for name in ("B", "A"):
+        for sub in ("train", "test"):
+            shutil.copytree(dataset / sub, root / name / sub)
+    res = _call(gs.EngineState(), cmd="open_folder", path=str(root))["result"]
+    assert [d["name"] for d in res] == ["A", "B"]
+    assert res[0]["has_ground_truth"] is False
+
+
+def test_open_folder_rejects_other_folders(tmp_path):
+    (tmp_path / "empty").mkdir()
+    res = _call(gs.EngineState(), cmd="open_folder", path=str(tmp_path / "empty"))
+    assert res["ok"] is False and "train/" in res["error"]
+    assert _call(gs.EngineState(), cmd="open_folder", path=str(tmp_path / "missing"))["ok"] is False
+
+
+def test_dataset_without_training_images_is_an_error(tmp_path):
+    for sub in ("train", "test"):
+        (tmp_path / "d" / sub).mkdir(parents=True)
+    res = _call(gs.EngineState(), cmd="fit", method="pixel_zscore", dataset=str(tmp_path / "d"))
+    assert res["ok"] is False and "No training images" in res["error"]
+
+
+def test_analyze_keeps_dataset_aspect_ratio_option(dataset):
+    """Datasets of any image size are resized to the requested square size."""
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=16)["result"]
+    assert (res["fit"]["width"], res["fit"]["height"]) == (16, 16)
+    assert len(res["images"][0]["anomaly_map"]) == 256
+
+
+def test_analyze_reports_source_aspect_ratio(tmp_path):
+    rng = np.random.default_rng(0)
+    root = tmp_path / "wide"
+    for sub, names in (("train", ["ok_0.png", "ok_1.png", "ok_2.png"]), ("test", ["ok_9.png"])):
+        (root / sub).mkdir(parents=True)
+        for n in names:
+            Image.fromarray(rng.integers(0, 255, (24, 32, 3), dtype=np.uint8)).save(root / sub / n)
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(root), size=16)["result"]
+    assert res["aspect"] == pytest.approx(32 / 24)
+    assert len(res["images"][0]["anomaly_map"]) == 16 * 16
+
+
+def test_square_dataset_has_aspect_one(dataset):
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    assert res["aspect"] == 1.0

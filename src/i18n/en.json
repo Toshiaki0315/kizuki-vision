@@ -39,7 +39,6 @@
   "loading": "Analyzing…",
   "loadingFit": "Training {method}…",
   "engineError": "Engine error: {message}",
-  "noDatasets": "No datasets found in {root}",
   "notInTauri": "Open this page inside the Tauri app (make dev).",
   "language": "日本語",
   "comparePanel": "Method Comparison",
@@ -57,5 +56,11 @@
   "colRecall": "Recall",
   "colFpr": "FPR",
   "colIou": "IoU",
+  "openFolder": "Open folder…",
+  "removeFolder": "Remove from list",
+  "groupSamples": "Samples",
+  "groupAdded": "Added folders",
+  "folderOpenFailed": "Could not open folder: {path} ({error})",
+  "noDatasetsHint": "No datasets. Use “Open folder…” to choose a folder with train/ and test/ (or a folder of such folders).",
   "na": "—"
 }

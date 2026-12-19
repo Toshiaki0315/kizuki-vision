@@ -27,7 +27,7 @@ from PIL import Image
 from methods.base import CALIBRATION_STRATEGIES
 from methods.compare import expected_label, load_masks
 from methods.registry import discover_methods, list_method_metadata
-from methods.run_method import load_folder
+from methods.run_method import IMAGE_EXTS, load_folder
 
 DEFAULT_SIZE = 64
 DECIMALS = 4
@@ -64,21 +64,40 @@ def _dataset_dir(path: str) -> Path:
     return root
 
 
+def _image_names(folder: Path) -> List[str]:
+    return sorted(p.name for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS)
+
+
+def _is_dataset(path: Path) -> bool:
+    return (path / "train").is_dir() and (path / "test").is_dir()
+
+
+def describe_dataset(d: Path) -> Dict[str, Any]:
+    return {
+        "name": d.name,
+        "path": str(d),
+        "train_count": len(_image_names(d / "train")),
+        "has_ground_truth": (d / "ground_truth").is_dir(),
+        "test": [{"name": n, "expected": expected_label(n)} for n in _image_names(d / "test")],
+    }
+
+
 def list_datasets(root: str) -> List[Dict[str, Any]]:
     base = Path(root)
     if not base.is_dir():
         raise RequestError(f"Dataset root not found: {root}")
-    out = []
-    for d in sorted(p for p in base.iterdir() if (p / "train").is_dir() and (p / "test").is_dir()):
-        tests = [name for name, _ in load_folder(str(d / "test"), size=8)]
-        out.append({
-            "name": d.name,
-            "path": str(d),
-            "train_count": len(load_folder(str(d / "train"), size=8)),
-            "has_ground_truth": (d / "ground_truth").is_dir(),
-            "test": [{"name": n, "expected": expected_label(n)} for n in tests],
-        })
-    return out
+    return [describe_dataset(d) for d in sorted(p for p in base.iterdir() if _is_dataset(p))]
+
+
+def open_folder(path: str) -> List[Dict[str, Any]]:
+    """A dataset folder itself, or every dataset directly inside ``path``."""
+    folder = Path(path)
+    if not folder.is_dir():
+        raise RequestError(f"Folder not found: {path}")
+    found = [describe_dataset(folder)] if _is_dataset(folder) else list_datasets(path)
+    if not found:
+        raise RequestError(f"No dataset in {path}: a dataset folder needs train/ and test/ subfolders")
+    return found
 
 
 # --- fitting / analysis ------------------------------------------------------
@@ -119,6 +138,15 @@ def _fit(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _source_aspect(folder: Path) -> float:
+    """Width / height of the first image, so the GUI can undo the square resize when drawing."""
+    names = _image_names(folder)
+    if not names:
+        return 1.0
+    with Image.open(folder / names[0]) as im:
+        return round(im.width / im.height, 6)
+
+
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit = _fit(state, req)
     method, root, size, calibration = _params(req)
@@ -138,13 +166,14 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
             "gt_mask": None if gt is None else gt.astype(int).ravel().tolist(),
             "inference_ms": infer_ms,
         })
-    return {"fit": fit, "images": images}
+    return {"fit": fit, "images": images, "aspect": _source_aspect(root / "test")}
 
 
 COMMANDS = {
     "ping": lambda state, req: {"engine": "kizuki-vision", "methods": len(discover_methods())},
     "list_methods": lambda state, req: list_method_metadata(),
     "list_datasets": lambda state, req: list_datasets(str(req.get("root", ""))),
+    "open_folder": lambda state, req: open_folder(str(req.get("path", ""))),
     "fit": _fit,
     "analyze_all": _analyze_all,
 }

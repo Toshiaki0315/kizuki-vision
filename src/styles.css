@@ -61,7 +61,7 @@ select { font: inherit; color: var(--text); background: var(--bg); border: 1px s
 
 .views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .view { margin: 0; }
-.view-canvas { width: 100%; aspect-ratio: 1; border-radius: 6px; background: #000; image-rendering: pixelated; display: block; }
+.view-canvas { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; background: #000; image-rendering: pixelated; display: block; }
 .view figcaption { text-align: center; color: var(--muted); margin-top: 4px; }
 .check { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; color: var(--muted); }
 .legend { display: inline-block; width: 18px; height: 10px; margin: 0 4px 0 10px; }
@@ -106,3 +106,7 @@ h4.cons { color: var(--ng); }
 .compare-table tbody tr { cursor: pointer; }
 .compare-table tbody tr:hover { background: #1c2330; }
 .compare-table tbody tr.selected { background: #1f2a38; outline: 1px solid var(--accent); }
+.folder-buttons { display: flex; gap: 6px; margin: 2px 0 6px; flex-wrap: wrap; }
+button.small { background: none; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
+button.small:hover { border-color: var(--accent); }
+.notice { color: var(--warn); font-size: 12px; margin: 4px 0; word-break: break-all; }

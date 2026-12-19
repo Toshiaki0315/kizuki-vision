@@ -35,3 +35,6 @@ htmlcov/
 *.onnx
 exports/
 tmp/
+
+# Generated datasets (make screws)
+samples/Screw-Inspection/

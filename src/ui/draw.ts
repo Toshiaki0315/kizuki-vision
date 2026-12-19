@@ -4,6 +4,11 @@ import { renderHeatmap, renderOverlay } from "../lib/colormap";
 
 export const VIEW_SIZE = 320;
 
+/** Canvas size for a source image of the given width / height (the analysis maps are square). */
+export function viewSize(aspect = 1): { w: number; h: number } {
+  return aspect >= 1 ? { w: VIEW_SIZE, h: Math.round(VIEW_SIZE / aspect) } : { w: Math.round(VIEW_SIZE * aspect), h: VIEW_SIZE };
+}
+
 const pixelCache = new Map<string, Promise<ImageData>>();
 
 /** Decode a base64 PNG to RGBA pixels (cached by content). */
@@ -28,25 +33,27 @@ export function decodePng(base64: string): Promise<ImageData> {
   return p;
 }
 
-function blit(canvas: HTMLCanvasElement, pixels: Uint8ClampedArray, width: number, height: number) {
+function blit(canvas: HTMLCanvasElement, pixels: Uint8ClampedArray, width: number, height: number, aspect: number) {
   const src = document.createElement("canvas");
   src.width = width;
   src.height = height;
   src.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
-  canvas.width = VIEW_SIZE;
-  canvas.height = VIEW_SIZE;
+  const { w, h } = viewSize(aspect);
+  canvas.width = w;
+  canvas.height = h;
+  canvas.style.aspectRatio = `${w} / ${h}`;
   const ctx = canvas.getContext("2d")!;
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(src, 0, 0, VIEW_SIZE, VIEW_SIZE);
+  ctx.drawImage(src, 0, 0, w, h);
   return ctx;
 }
 
-export function drawInput(canvas: HTMLCanvasElement, input: ImageData) {
-  blit(canvas, input.data, input.width, input.height);
+export function drawInput(canvas: HTMLCanvasElement, input: ImageData, aspect = 1) {
+  blit(canvas, input.data, input.width, input.height, aspect);
 }
 
-export function drawHeatmap(canvas: HTMLCanvasElement, scores: ArrayLike<number>, width: number, height: number) {
-  blit(canvas, renderHeatmap(scores), width, height);
+export function drawHeatmap(canvas: HTMLCanvasElement, scores: ArrayLike<number>, width: number, height: number, aspect = 1) {
+  blit(canvas, renderHeatmap(scores), width, height, aspect);
 }
 
 export function drawDetected(
@@ -55,11 +62,12 @@ export function drawDetected(
   mask: ArrayLike<number>,
   bboxes: BBox[],
   gtMask: ArrayLike<number> | null,
+  aspect = 1,
 ) {
   const { width, height } = input;
-  const ctx = blit(canvas, renderOverlay(input.data, mask, 0.45), width, height);
-  const sx = VIEW_SIZE / width;
-  const sy = VIEW_SIZE / height;
+  const ctx = blit(canvas, renderOverlay(input.data, mask, 0.45), width, height, aspect);
+  const sx = canvas.width / width;
+  const sy = canvas.height / height;
   if (gtMask) {
     // Ground truth as a dashed green outline around each GT pixel edge.
     ctx.strokeStyle = "#3fd07a";

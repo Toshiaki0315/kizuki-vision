@@ -24,6 +24,7 @@ fn project_root(engine: tauri::State<'_, Engine>) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Engine::new(EngineConfig::from_env()))
         .invoke_handler(tauri::generate_handler![health_check, engine_request, project_root])
         .run(tauri::generate_context!())

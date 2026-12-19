@@ -39,7 +39,6 @@
   "loading": "解析中…",
   "loadingFit": "{method} を学習中…",
   "engineError": "エンジンのエラー: {message}",
-  "noDatasets": "データセットが見つかりません: {root}",
   "notInTauri": "このページは Tauri アプリ内で開いてください (make dev)。",
   "language": "English",
   "comparePanel": "手法比較",
@@ -57,5 +56,11 @@
   "colRecall": "検出率",
   "colFpr": "誤検出率",
   "colIou": "IoU",
+  "openFolder": "フォルダを開く…",
+  "removeFolder": "一覧から外す",
+  "groupSamples": "サンプル",
+  "groupAdded": "追加したフォルダ",
+  "folderOpenFailed": "フォルダを開けませんでした: {path} ({error})",
+  "noDatasetsHint": "データセットがありません。「フォルダを開く…」で train/ と test/ を含むフォルダ (またはそれを並べたフォルダ) を選んでください。",
   "na": "—"
 }
