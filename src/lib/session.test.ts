@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import type { AnalysisResult } from "./engine";
+import { Session } from "./session";
+
+// 4x4 maps: "ng" has a 2x2 hot square, "ok" is flat. Normals are flat 0.2 with one hot pixel.
+const W = 4;
+const flat = (v: number) => Array(16).fill(v);
+const ngMap = flat(0.1);
+[5, 6, 9, 10].forEach((i) => (ngMap[i] = 0.8));
+const gt = Array(16).fill(0);
+[5, 6, 9].forEach((i) => (gt[i] = 1));
+const hot = flat(0.2);
+hot[0] = 0.6;
+
+const result: AnalysisResult = {
+  fit: {
+    method: "m",
+    width: W,
+    height: W,
+    auto_threshold: 0.600001,
+    calibration: { strategy: "loo", folds: 2, n_images: 2, min_area: 20 },
+    calibration_maps: [flat(0.2), hot],
+    fit_ms: 12,
+    cached: false,
+  },
+  images: [
+    { image: "ng_0.png", expected: "NG", input_png: "", anomaly_map: ngMap, gt_mask: gt, inference_ms: 1 },
+    { image: "ok_0.png", expected: "OK", input_png: "", anomaly_map: flat(0.3), gt_mask: null, inference_ms: 2 },
+    { image: "x.png", expected: null, input_png: "", anomaly_map: flat(0.7), gt_mask: null, inference_ms: 3 },
+  ],
+};
+
+describe("Session", () => {
+  it("starts in auto mode with the auto threshold for the min area", () => {
+    const s = new Session(result, 1);
+    expect(s.auto).toBe(true);
+    expect(s.threshold).toBeCloseTo(0.600001, 6);
+    s.setMinArea(2);
+    expect(s.threshold).toBeCloseTo(0.200001, 6); // the single hot pixel no longer counts
+  });
+
+  it("leaves auto mode when the threshold is set by hand and can go back", () => {
+    const s = new Session(result, 2);
+    s.setThreshold(0.5);
+    expect(s.auto).toBe(false);
+    s.setMinArea(1);
+    expect(s.threshold).toBe(0.5);
+    s.useAuto();
+    expect(s.auto).toBe(true);
+    expect(s.threshold).toBeCloseTo(0.600001, 6);
+  });
+
+  it("judges each image with the current settings, with IoU when a mask exists", () => {
+    const s = new Session(result, 2);
+    s.setThreshold(0.5);
+    const [ng, ok, unlabeled] = s.evaluateAll();
+    expect(ng.judgement.label).toBe("NG");
+    expect(ng.judgement.defectArea).toBe(4);
+    expect(ng.iou).toBeCloseTo(3 / 4);
+    expect(ok.judgement.label).toBe("OK");
+    expect(ok.iou).toBeNull();
+    expect(unlabeled.judgement.label).toBe("NG");
+  });
+
+  it("summarizes the dataset and reacts to min area", () => {
+    const s = new Session(result, 2);
+    s.setThreshold(0.5);
+    expect(s.summary()).toMatchObject({ labelled: 2, accuracy: 1, recall: 1, fpr: 0 });
+    s.setMinArea(5);
+    expect(s.summary()).toMatchObject({ accuracy: 0.5, recall: 0, fpr: 0 });
+  });
+
+  it("clamps settings to valid ranges", () => {
+    const s = new Session(result, 2);
+    s.setThreshold(5);
+    expect(s.threshold).toBe(1);
+    s.setMinArea(0);
+    expect(s.minArea).toBe(1);
+    s.setMinArea(2.7);
+    expect(s.minArea).toBe(3);
+  });
+});

@@ -1,5 +1,12 @@
-import ja from "./i18n/ja.json";
-const root = document.getElementById("app");
-if (root) {
-  root.innerHTML = `<main style="font-family: -apple-system, sans-serif; padding: 24px;"><h1>${ja.appTitle}</h1><p>Preview image: <code>docs/gui_preview.png</code></p></main>`;
+import { invoke } from "@tauri-apps/api/core";
+import { createEngine } from "./lib/engine";
+import { t } from "./lib/i18n";
+import { App } from "./ui/app";
+import "./styles.css";
+
+const root = document.getElementById("app")!;
+if ("__TAURI_INTERNALS__" in window) {
+  void new App(root, createEngine(invoke)).start();
+} else {
+  root.textContent = `${t("ja", "notInTauri")} / ${t("en", "notInTauri")}`;
 }

@@ -7,7 +7,7 @@ from typing import Dict, List, Type
 
 from methods.base import VisualAnomalyDetectorBase
 
-_EXCLUDED = {"base", "registry", "run_method", "compare", "__init__"}
+_EXCLUDED = {"base", "registry", "run_method", "compare", "gui_server", "__init__"}
 
 
 def discover_methods() -> Dict[str, Type[VisualAnomalyDetectorBase]]:

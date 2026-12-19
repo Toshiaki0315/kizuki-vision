@@ -92,3 +92,13 @@ def test_every_method_supports_loo(method_id):
     det = _cls(method_id)().fit_calibrate(_normal_set(n=3), strategy="loo")
     assert 0.05 <= det.auto_threshold_ <= 0.99
     assert det.calibration_["strategy"] == "loo"
+
+
+@pytest.mark.parametrize("strategy,n", [("loo", 4), ("in_sample", 4), ("loo", 2)])
+def test_calibration_maps_are_kept_for_the_gui(strategy, n):
+    """The GUI recomputes the auto threshold for any min area from these maps."""
+    train = _normal_set(n=n)
+    det = _cls()().fit_calibrate(train, strategy=strategy, min_area=15)
+    assert len(det.calibration_maps_) == n
+    assert all(m.shape == train.shape[1:3] for m in det.calibration_maps_)
+    assert det.auto_threshold_ == pytest.approx(compute_auto_threshold(det.calibration_maps_, min_area=15))

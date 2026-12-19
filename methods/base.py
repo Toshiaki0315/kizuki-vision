@@ -211,6 +211,7 @@ class VisualAnomalyDetectorBase(ABC):
         judged OK with ``min_defect_area=min_area`` (see ``compute_auto_threshold``).
         """
         maps = [self.anomaly_map(im) for im in normal_images]
+        self.calibration_maps_ = maps
         self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area)
         self.calibration_ = {
             "strategy": "external", "folds": 1, "n_images": len(normal_images), "min_area": int(min_area),
@@ -248,6 +249,7 @@ class VisualAnomalyDetectorBase(ABC):
             maps.extend(fold.anomaly_map(normal_images[i]) for i in held)
 
         self.fit(normal_images)
+        self.calibration_maps_ = maps
         self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area)
         self.calibration_ = {
             "strategy": "loo" if k == n else "kfold", "folds": k, "n_images": n, "min_area": int(min_area),

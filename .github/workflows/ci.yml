@@ -10,3 +10,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -r methods/requirements.txt
       - run: python -m pytest tests/ --cov=methods --cov=tools --cov-report=term-missing
+  ts-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

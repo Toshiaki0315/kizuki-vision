@@ -1,0 +1,75 @@
+"""Generate the fixture that pins the TypeScript port of the thresholding logic
+(src/lib/analysis.ts) to methods/base.py.
+
+    .venv/bin/python -m tools.gen_ts_parity   # rewrites src/lib/__fixtures__/parity.json
+
+tests/test_ts_parity.py fails when the committed fixture is out of date.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import numpy as np
+
+from methods.base import compute_auto_threshold, extract_bboxes, region_score
+
+FIXTURE = Path(__file__).resolve().parents[1] / "src" / "lib" / "__fixtures__" / "parity.json"
+W, H = 24, 20
+
+
+def _maps() -> Dict[str, np.ndarray]:
+    rng = np.random.default_rng(20261220)
+    yy, xx = np.mgrid[0:H, 0:W]
+    noise = np.round(rng.uniform(0, 0.3, (H, W)), 4)
+    blob = noise.copy()
+    blob += 0.7 * np.exp(-(((yy - 6) ** 2 + (xx - 7) ** 2) / 6.0))
+    blob[14:18, 15:22] = 0.85  # second, rectangular region
+    blob[2, 20] = 0.99  # isolated hot pixel
+    diag = noise.copy()
+    for i in range(12):  # diagonal line: one region only with 8-connectivity
+        diag[4 + i, 3 + i] = 0.8
+    flat = np.full((H, W), 0.25)
+    return {k: np.round(np.clip(v, 0, 1), 4) for k, v in {"blob": blob, "diag": diag, "noise": noise, "flat": flat}.items()}
+
+
+def build() -> Dict[str, Any]:
+    maps = _maps()
+    cases = []
+    for name, amap in maps.items():
+        for thr in (0.3, 0.5, 0.75):
+            for min_area in (1, 5, 12):
+                cases.append({
+                    "map": name, "threshold": thr, "min_area": min_area,
+                    "bboxes": extract_bboxes(amap >= thr, min_area=min_area, score_map=amap),
+                })
+    scores = [
+        {"map": name, "min_area": a, "region_score": region_score(amap, a)}
+        for name, amap in maps.items() for a in (1, 5, 12, 40)
+    ]
+    normals = [maps["noise"], maps["flat"]]
+    autos = [{"min_area": a, "auto_threshold": compute_auto_threshold(normals, a)} for a in (1, 5, 12, 400)]
+    return {
+        "width": W, "height": H,
+        "maps": {k: v.ravel().tolist() for k, v in maps.items()},
+        "bbox_cases": cases,
+        "region_scores": scores,
+        "auto_threshold": {"normals": ["noise", "flat"], "cases": autos},
+    }
+
+
+def render() -> str:
+    return json.dumps(build(), indent=1) + "\n"
+
+
+def main() -> int:
+    FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+    FIXTURE.write_text(render())
+    print(f"wrote {FIXTURE}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

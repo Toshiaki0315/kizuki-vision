@@ -8,7 +8,7 @@
 - [x] `pyproject.toml` + `tests/test_methods.py`
 
 ## Phase 1: Python エンジン検証
-- [x] `make setup-py && make test-py` の全通過確認 (208 tests, coverage 99%)
+- [x] `make setup-py && make test-py` の全通過確認 (224 tests, coverage 99%)
 - [x] 自動閾値キャリブレーション (`VisualAnomalyDetectorBase.calibrate`) を CLI に接続
 - [ ] PyTorch / MPS 対応の PaDiM / PatchCore 本格実装 (TDD)
 - [x] 複数手法一括比較 CLI (`methods/compare.py`, `ok_`/`ng_` ファイル名で正解率算出)
@@ -29,6 +29,12 @@
 - [ ] 閾値規則の検証スクリプト (大きな検証セットでの比較) を `tools/` に正式化
 
 ## Phase 2: Tauri v2 GUI
-- [ ] 3カラム画像ビュー (入力 / ヒートマップ / BBox)
-- [ ] 閾値・最小欠陥面積スライダーの即時反映
-- [ ] 手法解説パネル (ja / en)
+- [x] Python エンジンの常駐サーバー (`methods/gui_server.py`: 標準入出力の JSON Lines、学習済みモデルを手法×データセットでキャッシュ)
+- [x] Rust から Python を起動・中継する `engine_request` コマンド (`src-tauri/src/engine.rs`、異常終了時は次の要求で再起動)
+- [x] 3カラム画像ビュー (入力 / 異常度ヒートマップ / 検出結果 = 欠陥領域 + BBox + 正解マスク輪郭)
+- [x] 閾値・最小欠陥面積スライダーの即時反映 (判定ロジックを TS に移植し、Python と同じ結果になることを `src/lib/__fixtures__/parity.json` で検証。最小欠陥面積を変えると自動閾値も学習外の正常マップから再計算)
+- [x] 手法解説パネル (ja / en 切替、選択は保存)
+- [x] データセット全体の正解率・検出率・誤検出率・平均 IoU を現在の設定で表示
+- [ ] 配布用 `.app` / `.dmg` は Python 環境を同梱していない (ビルドしたリポジトリの `.venv` を使う)。他の Mac で動かすには Python ランタイムの同梱 (例: PyInstaller でサイドカー化) が必要
+- [ ] 手法比較パネル (想定画像の右下): 全手法を一括解析して表に並べる
+- [ ] 任意フォルダのデータセットを開く (現状は `samples/` 配下のみ)

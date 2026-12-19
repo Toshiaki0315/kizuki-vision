@@ -1,0 +1,169 @@
+/**
+ * Thresholding logic, ported from methods/base.py so the GUI's sliders react
+ * instantly without asking the Python engine again.
+ * Parity is pinned by src/lib/__fixtures__/parity.json (tools/gen_ts_parity.py).
+ */
+
+export interface ScoreMap {
+  width: number;
+  height: number;
+  /** Row-major anomaly scores in [0, 1]. */
+  data: ArrayLike<number>;
+}
+
+export interface BBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  area: number;
+  maxScore: number;
+}
+
+export type Connectivity = 4 | 8;
+
+const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+interface Regions {
+  labels: Int32Array;
+  areas: number[]; // index = label, 0 = background
+}
+
+/** Label connected regions of `mask` (non-zero pixels). */
+function labelRegions(mask: ArrayLike<number | boolean>, width: number, height: number, conn: Connectivity): Regions {
+  const labels = new Int32Array(width * height);
+  const areas = [0];
+  const stack: number[] = [];
+  const offsets =
+    conn === 8
+      ? [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]]
+      : [[0, -1], [-1, 0], [1, 0], [0, 1]];
+  for (let start = 0; start < labels.length; start++) {
+    if (!mask[start] || labels[start] !== 0) continue;
+    const label = areas.length;
+    let area = 0;
+    labels[start] = label;
+    stack.push(start);
+    while (stack.length > 0) {
+      const p = stack.pop()!;
+      area++;
+      const x = p % width;
+      const y = (p - x) / width;
+      for (const [dx, dy] of offsets) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const q = ny * width + nx;
+        if (mask[q] && labels[q] === 0) {
+          labels[q] = label;
+          stack.push(q);
+        }
+      }
+    }
+    areas.push(area);
+  }
+  return { labels, areas };
+}
+
+function thresholdMask(map: ScoreMap, threshold: number): Uint8Array {
+  const out = new Uint8Array(map.width * map.height);
+  for (let i = 0; i < out.length; i++) out[i] = map.data[i] >= threshold ? 1 : 0;
+  return out;
+}
+
+function anyRegion(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity): boolean {
+  const { areas } = labelRegions(thresholdMask(map, threshold), map.width, map.height, conn);
+  return areas.some((a, i) => i > 0 && a >= minArea);
+}
+
+/** One box per connected region of >= minArea pixels scoring >= threshold, largest first. */
+export function extractBBoxes(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity = 8): BBox[] {
+  const { width, height, data } = map;
+  const { labels, areas } = labelRegions(thresholdMask(map, threshold), width, height, conn);
+  const boxes = new Map<number, { x0: number; y0: number; x1: number; y1: number; max: number }>();
+  for (let i = 0; i < labels.length; i++) {
+    const l = labels[i];
+    if (l === 0 || areas[l] < minArea) continue;
+    const x = i % width;
+    const y = (i - x) / width;
+    const b = boxes.get(l);
+    if (!b) boxes.set(l, { x0: x, y0: y, x1: x, y1: y, max: data[i] });
+    else {
+      b.x0 = Math.min(b.x0, x);
+      b.x1 = Math.max(b.x1, x);
+      b.y1 = Math.max(b.y1, y);
+      b.max = Math.max(b.max, data[i]);
+    }
+  }
+  return [...boxes.entries()]
+    .map(([l, b]) => ({
+      x: b.x0,
+      y: b.y0,
+      w: b.x1 - b.x0 + 1,
+      h: b.y1 - b.y0 + 1,
+      area: areas[l],
+      maxScore: round6(b.max),
+    }))
+    .sort((a, b) => b.area - a.area || a.y - b.y || a.x - b.x);
+}
+
+/** Highest threshold at which a region of >= minArea pixels survives (0 if none can). */
+export function regionScore(map: ScoreMap, minArea: number, conn: Connectivity = 8): number {
+  const vals = [...new Set(Array.from(map.data, (v) => (Number.isNaN(v) ? 0 : v)))].sort((a, b) => a - b);
+  if (vals.length === 0 || !anyRegion(map, vals[0], minArea, conn)) return 0;
+  let lo = 0;
+  let hi = vals.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (anyRegion(map, vals[mid], minArea, conn)) lo = mid;
+    else hi = mid - 1;
+  }
+  return vals[lo];
+}
+
+/** Smallest threshold at which every normal map is OK, clipped to [0.05, 0.99]. */
+export function autoThreshold(normalMaps: ScoreMap[], minArea: number): number {
+  if (normalMaps.length === 0) return 0.5;
+  const worst = Math.max(...normalMaps.map((m) => regionScore(m, minArea)));
+  return round6(Math.min(0.99, Math.max(0.05, worst + 1e-6)));
+}
+
+export interface Judgement {
+  label: "OK" | "NG";
+  bboxes: BBox[];
+  defectArea: number;
+  maxScore: number;
+  /** 1 where a pixel belongs to a reported defect region. */
+  mask: Uint8Array;
+}
+
+export function judge(map: ScoreMap, threshold: number, minArea: number): Judgement {
+  const bboxes = extractBBoxes(map, threshold, minArea);
+  const raw = thresholdMask(map, threshold);
+  const { labels, areas } = labelRegions(raw, map.width, map.height, 8);
+  const mask = new Uint8Array(raw.length);
+  for (let i = 0; i < mask.length; i++) mask[i] = labels[i] > 0 && areas[labels[i]] >= minArea ? 1 : 0;
+  let maxScore = 0;
+  for (let i = 0; i < map.data.length; i++) maxScore = Math.max(maxScore, map.data[i]);
+  return {
+    label: bboxes.length > 0 ? "NG" : "OK",
+    bboxes,
+    defectArea: bboxes.reduce((s, b) => s + b.area, 0),
+    maxScore: round6(maxScore),
+    mask,
+  };
+}
+
+/** Intersection over union of two binary masks; 1 when both are empty. */
+export function iou(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  if (a.length !== b.length) throw new Error(`mask sizes differ: ${a.length} vs ${b.length}`);
+  let inter = 0;
+  let union = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] > 0;
+    const y = b[i] > 0;
+    if (x && y) inter++;
+    if (x || y) union++;
+  }
+  return union === 0 ? 1 : inter / union;
+}
