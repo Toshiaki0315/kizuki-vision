@@ -15,6 +15,7 @@ from typing import Any, Dict
 import numpy as np
 
 from methods.base import compute_auto_threshold, extract_bboxes, region_score
+from methods.compare import auroc
 
 FIXTURE = Path(__file__).resolve().parents[1] / "src" / "lib" / "__fixtures__" / "parity.json"
 W, H = 24, 20
@@ -51,8 +52,18 @@ def build() -> Dict[str, Any]:
     ]
     normals = [maps["noise"], maps["flat"]]
     autos = [{"min_area": a, "auto_threshold": compute_auto_threshold(normals, a)} for a in (1, 5, 12, 400)]
+    rng = np.random.default_rng(7)
+    auroc_inputs = [
+        ([1, 1, 0, 0], [0.9, 0.8, 0.3, 0.1]),  # perfect
+        ([1, 0, 1, 0], [0.5, 0.5, 0.2, 0.7]),  # ties
+        ([0, 0, 0], [0.1, 0.2, 0.3]),  # one class only
+        ([1, 0, 0, 1, 0, 1, 0], [0.31, 0.31, 0.2, 0.8, 0.9, 0.31, 0.05]),
+        (rng.integers(0, 2, 40).tolist(), np.round(rng.uniform(0, 1, 40), 2).tolist()),
+    ]
+    aurocs = [{"labels": y, "scores": s, "auroc": auroc(y, s)} for y, s in auroc_inputs]
     return {
         "width": W, "height": H,
+        "auroc_cases": aurocs,
         "maps": {k: v.ravel().tolist() for k, v in maps.items()},
         "bbox_cases": cases,
         "region_scores": scores,

@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import parity from "./__fixtures__/parity.json";
+import { auroc, compareRow, sortRows, type CompareRow } from "./compare";
+import type { AnalysisResult } from "./engine";
+
+describe("auroc (parity with methods/compare.py)", () => {
+  it.each(parity.auroc_cases)("case %#", (c) => {
+    const got = auroc(c.labels.map(Boolean), c.scores);
+    if (c.auroc === null) expect(got).toBeNull();
+    else expect(got).toBeCloseTo(c.auroc, 4);
+  });
+});
+
+const W = 4;
+const flat = (v: number) => Array(16).fill(v);
+const square = (v: number) => {
+  const m = flat(0.1);
+  [5, 6, 9, 10].forEach((i) => (m[i] = v));
+  return m;
+};
+const gt = Array(16).fill(0);
+[5, 6, 9, 10].forEach((i) => (gt[i] = 1));
+
+const result = (method: string, ngPeak: number): AnalysisResult => ({
+  fit: {
+    method,
+    width: W,
+    height: W,
+    auto_threshold: 0.3,
+    calibration: {},
+    calibration_maps: [flat(0.2), flat(0.3)],
+    fit_ms: 40,
+    cached: false,
+  },
+  images: [
+    { image: "ng_a.png", expected: "NG", input_png: "", anomaly_map: square(ngPeak), gt_mask: gt, inference_ms: 2 },
+    { image: "ok_a.png", expected: "OK", input_png: "", anomaly_map: flat(0.25), gt_mask: null, inference_ms: 4 },
+    { image: "ok_b.png", expected: "OK", input_png: "", anomaly_map: square(0.5), gt_mask: null, inference_ms: 6 },
+  ],
+});
+
+describe("compareRow", () => {
+  it("scores a method with its own auto threshold for the min area", () => {
+    const row = compareRow(result("good", 0.9), 2);
+    expect(row).toEqual({
+      method: "good",
+      autoThreshold: 0.300001,
+      imageAuroc: 1,
+      accuracy: 2 / 3,
+      recall: 1,
+      fpr: 0.5,
+      meanIou: 1,
+      fitMs: 40,
+      inferMs: 4,
+    });
+  });
+
+  it("follows min area: regions smaller than it are ignored", () => {
+    const row = compareRow(result("good", 0.9), 5);
+    expect(row).toMatchObject({ recall: 0, fpr: 0, accuracy: 2 / 3 });
+  });
+
+  it("ranks by max score for image AUROC", () => {
+    expect(compareRow(result("weak", 0.4), 2).imageAuroc).toBe(0.5);
+  });
+});
+
+describe("sortRows", () => {
+  const row = (method: string, imageAuroc: number | null, fpr: number | null): CompareRow => ({
+    method,
+    autoThreshold: 0.5,
+    imageAuroc,
+    accuracy: 0.5,
+    recall: 0.5,
+    fpr,
+    meanIou: null,
+    fitMs: 1,
+    inferMs: 1,
+  });
+  const rows = [row("a", 0.7, 0.1), row("b", null, 0.3), row("c", 0.9, null), row("d", 0.8, 0)];
+
+  it("sorts descending or ascending and keeps nulls last", () => {
+    expect(sortRows(rows, "imageAuroc", "desc").map((r) => r.method)).toEqual(["c", "d", "a", "b"]);
+    expect(sortRows(rows, "fpr", "asc").map((r) => r.method)).toEqual(["d", "a", "b", "c"]);
+  });
+
+  it("does not modify the input and breaks ties by method id", () => {
+    const tied = [row("z", 0.5, 0), row("m", 0.5, 0)];
+    expect(sortRows(tied, "imageAuroc", "desc").map((r) => r.method)).toEqual(["m", "z"]);
+    expect(tied.map((r) => r.method)).toEqual(["z", "m"]);
+  });
+});

@@ -1,6 +1,8 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
+import { compareRow, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
 import type { DatasetInfo, Engine, MethodInfo } from "../lib/engine";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
+import { ResultStore } from "../lib/results";
 import { Session } from "../lib/session";
 import { fmt, h, pct } from "./dom";
 import { decodePng, drawDetected, drawHeatmap, drawInput, VIEW_SIZE } from "./draw";
@@ -24,6 +26,7 @@ interface Refs {
   guide: HTMLElement;
   datasetInfo: HTMLElement;
   methods: HTMLElement;
+  compare: HTMLElement;
   views: { input: HTMLCanvasElement; heatmap: HTMLCanvasElement; detected: HTMLCanvasElement };
   viewTitle: HTMLElement;
   overlay: HTMLElement;
@@ -45,12 +48,19 @@ export class App {
   private error: string | null = null;
   private token = 0;
   private refs!: Refs;
+  private readonly store: ResultStore;
+  private compareProgress: string | null = null;
+  private compareErrors: string[] = [];
+  private compareToken = 0;
+  private compareSort: { key: SortKey; dir: SortDir } = { key: "imageAuroc", dir: "desc" };
+  private compareCache: { key: string; rows: CompareRow[] } | null = null;
 
   constructor(
     private readonly host: HTMLElement,
     private readonly engine: Engine,
   ) {
     this.lang = localStorage.getItem("kizuki.lang") === "en" ? "en" : "ja";
+    this.store = new ResultStore(engine, SIZE);
   }
 
   private t(key: MessageKey, vars?: Record<string, string | number>) {
@@ -85,11 +95,12 @@ export class App {
     this.error = null;
     this.refreshStatus();
     try {
-      const result = await this.engine.analyzeAll(this.methodId, this.dataset.path, SIZE);
+      const result = await this.store.analyze(this.methodId, this.dataset.path);
       if (token !== this.token) return;
       this.session = new Session(result, this.minArea);
       this.imageIdx = Math.min(this.imageIdx, result.images.length - 1);
       this.loading = null;
+      this.compareCache = null;
       this.syncSliders();
       this.update();
     } catch (e) {
@@ -101,6 +112,56 @@ export class App {
     this.loading = null;
     this.error = this.t("engineError", { message: String(e) });
     this.refreshStatus();
+  }
+
+  private async compareAll(): Promise<void> {
+    const token = ++this.compareToken;
+    const dataset = this.dataset.path;
+    const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset));
+    const name = (id: string) => localize(this.methods.find((m) => m.id === id)!.name, this.lang);
+    this.compareErrors = [];
+    const out = await this.store.analyzeMany(
+      missing,
+      dataset,
+      (done, total, method) => {
+        if (token !== this.compareToken) return;
+        this.compareProgress = method ? this.t("compareProgress", { done, total, method: name(method) }) : null;
+        this.compareCache = null;
+        this.renderCompare();
+      },
+      () => token !== this.compareToken,
+    );
+    if (token !== this.compareToken) return;
+    this.compareProgress = null;
+    this.compareErrors = out.errors.map((e) => `${name(e.method)} (${e.error})`);
+    this.renderCompare();
+  }
+
+  private cancelCompare() {
+    this.compareToken++;
+    this.compareProgress = null;
+    this.compareErrors = [];
+    this.compareCache = null;
+  }
+
+  private compareRows(): CompareRow[] {
+    const key = `${this.dataset.path}|${this.minArea}`;
+    if (this.compareCache?.key !== key) {
+      const rows = this.methods.flatMap((m) => {
+        const r = this.store.get(m.id, this.dataset.path);
+        return r ? [compareRow(r, this.minArea)] : [];
+      });
+      this.compareCache = { key, rows };
+    }
+    return sortRows(this.compareCache.rows, this.compareSort.key, this.compareSort.dir);
+  }
+
+  private selectMethod(id: string) {
+    if (id === this.methodId || this.loading !== null) return;
+    this.methodId = id;
+    this.renderMethods();
+    this.renderGuide();
+    void this.analyze();
   }
 
   private get dataset(): DatasetInfo {
@@ -125,6 +186,8 @@ export class App {
       this.syncSliders();
       this.update();
     });
+    // The comparison re-judges every method, so refresh it once the slider is released.
+    minArea.addEventListener("change", () => this.renderCompare());
     const autoButton = h("button", { class: "link-button", onclick: () => (this.session?.useAuto(), this.syncSliders(), this.update()) }, this.t("useAuto"));
     const gtToggle = h("input", { type: "checkbox", checked: this.showGt });
     gtToggle.addEventListener("change", () => ((this.showGt = gtToggle.checked), this.update()));
@@ -141,6 +204,7 @@ export class App {
       images: h("ul", { class: "image-list" }),
       guide: h("div", { class: "guide-body" }),
       datasetInfo: h("div", { class: "muted" }),
+      compare: h("div", { class: "compare-body" }),
       methods: h("div", { class: "method-list", role: "radiogroup" }),
       views,
       viewTitle: h("h2", {}),
@@ -153,7 +217,9 @@ export class App {
     datasetSelect.addEventListener("change", () => {
       this.datasetIdx = Number(datasetSelect.value);
       this.imageIdx = 0;
+      this.cancelCompare();
       this.renderDatasetInfo();
+      this.renderCompare();
       void this.analyze();
     });
 
@@ -199,9 +265,17 @@ export class App {
           h("label", { class: "slider" }, h("span", {}, this.t("minArea")), this.refs.minAreaValue, minArea),
           h("hr", {}),
           this.refs.metrics,
+          h("h3", {}, this.t("datasetSummary")),
+          this.refs.summary,
         ),
         h("section", { class: "panel guide" }, h("h2", {}, this.t("guidePanel")), this.refs.guide),
-        h("section", { class: "panel summary" }, h("h2", {}, this.t("datasetSummary")), this.refs.summary),
+        h(
+          "section",
+          { class: "panel compare" },
+          h("h2", {}, this.t("comparePanel")),
+          h("p", { class: "hint" }, this.t("compareHint")),
+          this.refs.compare,
+        ),
       ),
     );
     this.renderDatasetInfo();
@@ -209,6 +283,7 @@ export class App {
     this.renderGuide();
     this.syncSliders();
     this.update();
+    this.renderCompare();
     this.refreshStatus();
   }
 
@@ -230,11 +305,7 @@ export class App {
     this.refs.methods.replaceChildren(
       ...this.methods.map((m) => {
         const input = h("input", { type: "radio", name: "method", value: m.id, checked: m.id === this.methodId });
-        input.addEventListener("change", () => {
-          this.methodId = m.id;
-          this.renderGuide();
-          void this.analyze();
-        });
+        input.addEventListener("change", () => this.selectMethod(m.id));
         return h("label", { class: "method" }, input, h("span", {}, localize(m.name, this.lang)));
       }),
     );
@@ -340,5 +411,74 @@ export class App {
       ...row(this.t("fpr"), pct(sum.fpr), "bad"),
       ...row(this.t("meanIou"), fmt(sum.meanIou)),
     );
+  }
+
+  private renderCompare() {
+    if (!this.refs || this.datasets.length === 0) return;
+    const rows = this.compareRows();
+    const missing = this.methods.length - rows.length;
+    const name = (id: string) => localize(this.methods.find((m) => m.id === id)?.name ?? { en: id }, this.lang);
+    const controls = h("div", { class: "compare-controls" });
+    if (this.compareProgress) controls.append(h("span", { class: "progress" }, this.compareProgress));
+    else if (missing > 0)
+      controls.append(
+        h(
+          "button",
+          { class: "action", onclick: () => void this.compareAll() },
+          rows.length === 0 ? this.t("compareRun") : this.t("compareRunMissing", { n: missing }),
+        ),
+      );
+    if (this.compareErrors.length > 0)
+      controls.append(h("span", { class: "error-text" }, this.t("compareErrors", { methods: this.compareErrors.join(", ") })));
+
+    if (rows.length === 0) {
+      this.refs.compare.replaceChildren(controls, h("p", { class: "muted" }, this.t("compareEmpty")));
+      return;
+    }
+    const cols: [SortKey, MessageKey, (r: CompareRow) => string][] = [
+      ["imageAuroc", "colAuroc", (r) => fmt(r.imageAuroc)],
+      ["accuracy", "colAccuracy", (r) => pct(r.accuracy)],
+      ["recall", "colRecall", (r) => pct(r.recall)],
+      ["fpr", "colFpr", (r) => pct(r.fpr)],
+      ["meanIou", "colIou", (r) => fmt(r.meanIou)],
+      ["autoThreshold", "autoThrShort", (r) => fmt(r.autoThreshold)],
+      ["fitMs", "fitShort", (r) => fmt(r.fitMs, 0, " ms")],
+      ["inferMs", "inferShort", (r) => fmt(r.inferMs, 1, " ms")],
+    ];
+    const sortBy = (key: SortKey) => {
+      const lowerIsBetter = key === "fpr" || key === "fitMs" || key === "inferMs";
+      const dir: SortDir =
+        this.compareSort.key === key ? (this.compareSort.dir === "asc" ? "desc" : "asc") : lowerIsBetter ? "asc" : "desc";
+      this.compareSort = { key, dir };
+      this.renderCompare();
+    };
+    const arrow = (key: SortKey) => (this.compareSort.key === key ? (this.compareSort.dir === "asc" ? " ▲" : " ▼") : "");
+    const table = h(
+      "table",
+      { class: "compare-table" },
+      h(
+        "thead",
+        {},
+        h(
+          "tr",
+          {},
+          h("th", {}, this.t("method")),
+          ...cols.map(([key, label]) => h("th", { class: "sortable", onclick: () => sortBy(key) }, this.t(label) + arrow(key))),
+        ),
+      ),
+      h(
+        "tbody",
+        {},
+        ...rows.map((r) =>
+          h(
+            "tr",
+            { class: r.method === this.methodId ? "selected" : "", onclick: () => this.selectMethod(r.method) },
+            h("td", {}, name(r.method)),
+            ...cols.map(([, , cell]) => h("td", { class: "num" }, cell(r))),
+          ),
+        ),
+      ),
+    );
+    this.refs.compare.replaceChildren(controls, h("div", { class: "table-wrap" }, table));
   }
 }
