@@ -1,14 +1,28 @@
 .PHONY: dev app dmg test test-py test-ts test-rs lint setup-py samples compare check-licenses
 
-dev:
+APP_BUNDLE := src-tauri/target/release/bundle/macos/Kizuki-Vision.app
+DMG_DIR := src-tauri/target/release/bundle/dmg
+
+# Install npm dependencies (incl. the Tauri CLI) when package.json changes.
+node_modules: package.json
+	npm install
+	@touch node_modules
+
+# Run the desktop app with hot reload (Vite dev server + Tauri window).
+dev: node_modules
 	npm run tauri dev
 
-app:
+# Build the release .app. Tauri ad-hoc signs the whole bundle
+# (bundle.macOS.signingIdentity = "-" in src-tauri/tauri.conf.json).
+app: node_modules
 	npm run tauri build -- --bundles app
-	codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Kizuki-Vision.app
+	codesign --verify --deep --strict $(APP_BUNDLE)
+	@echo "Built (ad-hoc signed): $(APP_BUNDLE)"
 
-dmg:
+# Build the release .dmg installer; the .app inside is ad-hoc signed the same way.
+dmg: node_modules
 	npm run tauri build -- --bundles dmg
+	@echo "Built (ad-hoc signed app inside): $$(ls $(DMG_DIR)/*.dmg)"
 
 setup-py:
 	python3 -m venv .venv

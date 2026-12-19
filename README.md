@@ -18,9 +18,22 @@
 make setup-py
 make test-py
 make compare   # 全サンプル × 全手法の比較表 (正解率・画像/画素 AUROC・IoU)
-npm install
-make dev
+make dev       # デスクトップアプリを開発モードで起動 (初回は npm install も実行)
 ```
+
+## アプリのビルド (macOS)
+前提: Node.js、Rust (`cargo`)、Xcode Command Line Tools。
+
+| コマンド | 内容 | 出力先 |
+|---|---|---|
+| `make dev` | Vite 開発サーバー + Tauri ウィンドウをホットリロードで起動 | — |
+| `make app` | リリース版 `.app` をビルド (アドホック署名、署名を検証) | `src-tauri/target/release/bundle/macos/Kizuki-Vision.app` |
+| `make dmg` | 配布用 `.dmg` インストーラーをビルド (中の `.app` もアドホック署名) | `src-tauri/target/release/bundle/dmg/` |
+
+**署名**: アドホック証明書で署名します (`src-tauri/tauri.conf.json` の `bundle.macOS.signingIdentity: "-"`)。Tauri が `.app` 全体 (Info.plist・リソースを含む) を Hardened Runtime 付きで署名するため、Apple Developer アカウントは不要です。
+- ビルドした Mac ではそのまま起動できます。
+- 他の Mac では Gatekeeper にブロックされます。受け取った側で「システム設定 → プライバシーとセキュリティ」から許可するか、`xattr -dr com.apple.quarantine /Applications/Kizuki-Vision.app` で隔離属性を外してください。
+- `make dmg` は途中で作った `.app` を削除します。`.app` も必要な場合は後から `make app` を実行してください。
 
 ## リポジトリ
 `git@github.com:Toshiaki0315/kizuki-vision.git`
