@@ -1,0 +1,5 @@
+{
+  "appTitle": "Kizuki-Vision - Visual Inspection PoC Tool",
+  "threshold": "Score Threshold",
+  "minArea": "Min Defect Area (px)"
+}

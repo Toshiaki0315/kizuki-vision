@@ -1,0 +1,282 @@
+"""Base interface for Kizuki-Vision unsupervised visual anomaly detectors."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+import time
+import numpy as np
+
+
+CALIBRATION_STRATEGIES = ("loo", "in_sample")
+MIN_CV_IMAGES = 3
+
+
+def shrunk_pixel_std(normal_images: np.ndarray, prior_weight: float, min_std: float) -> np.ndarray:
+    """Per-pixel std that stays stable with only a few normal images.
+
+    The unbiased per-pixel variance is shrunk toward the image-wide (median)
+    variance, which counts as ``prior_weight`` virtual images, then floored
+    at ``min_std`` (e.g. one 8-bit step, 1/255). With a single image there is
+    no variance to estimate, so every pixel gets ``min_std``.
+    """
+    n = len(normal_images)
+    if n > 1:
+        var = np.var(normal_images, axis=0, ddof=1)
+        dof = n - 1
+        var = (dof * var + prior_weight * float(np.median(var))) / (dof + prior_weight)
+    else:
+        var = np.zeros(normal_images.shape[1:])
+    return np.maximum(np.sqrt(var), min_std)
+
+
+@dataclass(frozen=True)
+class ScoreScale:
+    """Maps raw anomaly values to [0, 1] using statistics of normal images.
+
+    The median of the normal raw values maps to 0 and their 99th percentile
+    to ``1 / headroom`` (0.5 by default), so heatmaps and auto thresholds stay
+    mid-range whatever the raw unit (distance, negative log-likelihood, ...).
+    """
+
+    offset: float
+    spread: float
+    headroom: float = 2.0
+
+    @classmethod
+    def fit(cls, raw_maps: List[np.ndarray], headroom: float = 2.0) -> "ScoreScale":
+        vals = np.concatenate([np.asarray(m, dtype=float).ravel() for m in raw_maps])
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            return cls(0.0, 1.0, float(headroom))
+        offset = float(np.median(vals))
+        spread = float(np.percentile(vals, 99)) - offset
+        if spread <= 1e-12:
+            spread = max(abs(offset) * 1e-3, 1e-6)
+        return cls(offset, spread, float(headroom))
+
+    def apply(self, raw: np.ndarray) -> np.ndarray:
+        return np.clip((np.asarray(raw, dtype=float) - self.offset) / (self.headroom * self.spread), 0.0, 1.0)
+
+
+def _label_regions(mask: np.ndarray, connectivity: int = 8) -> Tuple[np.ndarray, int, np.ndarray]:
+    """Label connected regions; returns ``(labels, count, area per label)`` (label 0 = background)."""
+    from scipy import ndimage
+
+    if connectivity not in (4, 8):
+        raise ValueError(f"connectivity must be 4 or 8, got {connectivity}")
+    structure = ndimage.generate_binary_structure(2, 2 if connectivity == 8 else 1)
+    labels, count = ndimage.label(np.asarray(mask, dtype=bool), structure=structure)
+    return labels, count, np.bincount(labels.ravel(), minlength=count + 1)
+
+
+def defect_mask(mask: np.ndarray, min_area: int = 20, connectivity: int = 8) -> np.ndarray:
+    """Keep only connected regions of at least ``min_area`` pixels (the pixels ``extract_bboxes`` reports)."""
+    labels, count, areas = _label_regions(mask, connectivity)
+    keep = areas >= min_area
+    keep[0] = False
+    return keep[labels]
+
+
+def extract_bboxes(
+    mask: np.ndarray,
+    min_area: int = 20,
+    score_map: Optional[np.ndarray] = None,
+    connectivity: int = 8,
+) -> List[Dict[str, Any]]:
+    """Return one bounding box per connected defect region, largest first.
+
+    Regions smaller than ``min_area`` pixels are dropped, so scattered noise
+    pixels do not add up to a defect. ``connectivity`` is 8 (diagonal
+    neighbours touch) or 4. With ``score_map``, each box also gets the
+    highest anomaly score inside its region as ``max_score``.
+    """
+    from scipy import ndimage
+
+    labels, count, areas = _label_regions(mask, connectivity)
+    if count == 0:
+        return []
+
+    boxes: List[Dict[str, Any]] = []
+    for idx, slc in enumerate(ndimage.find_objects(labels), start=1):
+        area = int(areas[idx])
+        if area < min_area:
+            continue
+        ys, xs = slc
+        box: Dict[str, Any] = {
+            "x": int(xs.start),
+            "y": int(ys.start),
+            "w": int(xs.stop - xs.start),
+            "h": int(ys.stop - ys.start),
+            "area": area,
+        }
+        if score_map is not None:
+            box["max_score"] = round(float(np.max(score_map[slc][labels[slc] == idx])), 6)
+        boxes.append(box)
+    return sorted(boxes, key=lambda b: (-b["area"], b["y"], b["x"]))
+
+
+def region_score(amap: np.ndarray, min_area: int = 20, connectivity: int = 8) -> float:
+    """Highest threshold at which a connected region of >= ``min_area`` pixels survives.
+
+    This is the image-level score that matches the NG rule of ``detect``:
+    the image is NG at threshold ``t`` exactly when ``region_score >= t``.
+    Returns 0.0 when no region can reach ``min_area`` (e.g. a tiny image).
+    """
+    vals = np.unique(np.asarray(amap, dtype=float))
+    if vals.size == 0 or not defect_mask(amap >= vals[0], min_area, connectivity).any():
+        return 0.0
+    lo, hi = 0, vals.size - 1  # invariant: a region survives at vals[lo]
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if defect_mask(amap >= vals[mid], min_area, connectivity).any():
+            lo = mid
+        else:
+            hi = mid - 1
+    return float(vals[lo])
+
+
+def compute_auto_threshold(normal_maps: List[np.ndarray], min_area: int = 20) -> float:
+    """Smallest threshold at which every given normal score map is judged OK.
+
+    Uses the worst (highest) ``region_score`` of the normal maps, so isolated
+    hot pixels that could never form a defect of ``min_area`` pixels do not
+    raise the threshold. Clipped to [0.05, 0.99].
+    """
+    if len(normal_maps) == 0:
+        return 0.5
+    worst = max(region_score(np.nan_to_num(m, nan=0.0), min_area) for m in normal_maps)
+    return round(float(np.clip(worst + 1e-6, 0.05, 0.99)), 6)
+
+
+@dataclass
+class VisualMethodMetadata:
+    id: str
+    category: str
+    name_ja: str
+    name_en: str
+    summary_ja: str
+    summary_en: str
+    algorithm_ja: str
+    algorithm_en: str
+    pros_ja: List[str]
+    pros_en: List[str]
+    cons_ja: List[str]
+    cons_en: List[str]
+    default_params: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "category": self.category,
+            "name": {"ja": self.name_ja, "en": self.name_en},
+            "summary": {"ja": self.summary_ja, "en": self.summary_en},
+            "algorithm": {"ja": self.algorithm_ja, "en": self.algorithm_en},
+            "pros": {"ja": self.pros_ja, "en": self.pros_en},
+            "cons": {"ja": self.cons_ja, "en": self.cons_en},
+            "default_params": self.default_params,
+        }
+
+
+class VisualAnomalyDetectorBase(ABC):
+    METADATA: VisualMethodMetadata
+
+    def __init__(self, params: Optional[Dict[str, Any]] = None) -> None:
+        merged = dict(self.METADATA.default_params)
+        if params:
+            merged.update(params)
+        self.params = merged
+
+    @abstractmethod
+    def fit(self, normal_images: np.ndarray) -> "VisualAnomalyDetectorBase":
+        """Fit on normal RGB images of shape (N, H, W, 3) scaled to [0, 1]."""
+
+    @abstractmethod
+    def score_map(self, image: np.ndarray) -> np.ndarray:
+        """Return normalized anomaly heatmap of shape (H, W) in [0, 1]."""
+
+    def anomaly_map(self, image: np.ndarray) -> np.ndarray:
+        """``score_map`` with NaN -> 0 and values clipped to [0, 1]."""
+        amap = np.asarray(self.score_map(image), dtype=float)
+        return np.clip(np.nan_to_num(amap, nan=0.0), 0.0, 1.0)
+
+    def calibrate(
+        self,
+        normal_images: np.ndarray,
+        min_area: int = 20,
+    ) -> "VisualAnomalyDetectorBase":
+        """Set ``auto_threshold_`` from normal images (call after ``fit``).
+
+        The threshold is the smallest one at which every given normal image is
+        judged OK with ``min_defect_area=min_area`` (see ``compute_auto_threshold``).
+        """
+        maps = [self.anomaly_map(im) for im in normal_images]
+        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area)
+        self.calibration_ = {
+            "strategy": "external", "folds": 1, "n_images": len(normal_images), "min_area": int(min_area),
+        }
+        return self
+
+    def fit_calibrate(
+        self,
+        normal_images: np.ndarray,
+        strategy: str = "loo",
+        min_area: int = 20,
+        max_folds: int = 10,
+    ) -> "VisualAnomalyDetectorBase":
+        """Fit on all normal images and set ``auto_threshold_`` from held-out score maps.
+
+        ``strategy="loo"`` scores every image with a model that did not see it
+        (leave-one-out, or k-fold with ``max_folds`` folds for large sets), which
+        avoids the optimistic, too-low threshold of in-sample calibration.
+        ``strategy="in_sample"`` scores the training images themselves.
+        Fewer than ``MIN_CV_IMAGES`` images fall back to ``in_sample``.
+        """
+        if strategy not in CALIBRATION_STRATEGIES:
+            raise ValueError(f"Unknown calibration strategy: {strategy} (use one of {CALIBRATION_STRATEGIES})")
+        n = len(normal_images)
+
+        if strategy == "in_sample" or n < MIN_CV_IMAGES:
+            self.fit(normal_images).calibrate(normal_images, min_area=min_area)
+            self.calibration_["strategy"] = "in_sample"
+            return self
+
+        k = max(2, min(n, int(max_folds)))
+        maps: List[np.ndarray] = []
+        for held in np.array_split(np.arange(n), k):
+            fold = type(self)(self.params).fit(np.delete(normal_images, held, axis=0))
+            maps.extend(fold.anomaly_map(normal_images[i]) for i in held)
+
+        self.fit(normal_images)
+        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area)
+        self.calibration_ = {
+            "strategy": "loo" if k == n else "kfold", "folds": k, "n_images": n, "min_area": int(min_area),
+        }
+        return self
+
+    def detect(
+        self,
+        image: np.ndarray,
+        score_threshold: Optional[float] = None,
+        min_defect_area: int = 20,
+    ) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        amap = self.anomaly_map(image)
+        infer_ms = (time.perf_counter() - t0) * 1000.0
+
+        thr = float(score_threshold) if score_threshold is not None else float(getattr(self, "auto_threshold_", 0.5))
+        mask = amap >= thr
+        bboxes = extract_bboxes(mask, min_area=min_defect_area, score_map=amap)
+        is_ng = len(bboxes) > 0
+
+        return {
+            "method_id": self.METADATA.id,
+            "is_anomaly": is_ng,
+            "label": "NG" if is_ng else "OK",
+            "max_score": round(float(amap.max()), 6),
+            "mean_score": round(float(amap.mean()), 6),
+            "applied_threshold": thr,
+            "defect_area": int(sum(b["area"] for b in bboxes)),
+            "bboxes": bboxes,
+            "inference_ms": round(infer_ms, 2),
+        }

@@ -1,0 +1,5 @@
+{
+  "appTitle": "Kizuki-Vision - 外観検査・画像異常検知 PoC ツール",
+  "threshold": "異常判定閾値",
+  "minArea": "最小欠陥面積 (px)"
+}

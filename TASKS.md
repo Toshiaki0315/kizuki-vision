@@ -1,0 +1,34 @@
+# TASKS.md - Kizuki-Vision Roadmap
+
+## Phase 0: 初期環境セットアップ (Done)
+- [x] フォルダ構成作成 (`methods/`, `samples/`, `tests/`, `src/`, `src-tauri/`, `docs/`)
+- [x] GUI 想定画像 (`docs/gui_preview.png`)
+- [x] 12種類の教師なし画像異常検知スクリプト (`methods/*.py`)
+- [x] サンプル合成画像 (`samples/PCB-Solder`, `samples/Casting-Crack`, `samples/Bearing-Surface`)
+- [x] `pyproject.toml` + `tests/test_methods.py`
+
+## Phase 1: Python エンジン検証
+- [x] `make setup-py && make test-py` の全通過確認 (208 tests, coverage 99%)
+- [x] 自動閾値キャリブレーション (`VisualAnomalyDetectorBase.calibrate`) を CLI に接続
+- [ ] PyTorch / MPS 対応の PaDiM / PatchCore 本格実装 (TDD)
+- [x] 複数手法一括比較 CLI (`methods/compare.py`, `ok_`/`ng_` ファイル名で正解率算出)
+- [x] 自動閾値の過学習対策: `fit_calibrate` で leave-one-out / k-fold キャリブレーション (CLI 既定 `--calibration loo`)
+- [x] `isolation_forest_patch` / `color_hist_diff` / `mahalanobis_global` の全件 NG 傾向 (原因は散在ノイズ画素の合計面積で NG 判定していたこと → 連結成分化で解消)
+- [x] 学習画像が少ない時 `pixel_zscore` の LOO 閾値が上限 0.99 に張り付く問題 (画像全体の分散への縮小推定 + 8bit 量子化幅の下限)
+- [x] `padim_lite` にも同じ縮小推定を展開 (`base.shrunk_pixel_std` に共通化、撮像ノイズに依らず閾値が安定)
+- [ ] `padim_lite` を本来の PaDiM らしくパッチ単位特徴 + 全共分散に拡張 (現状は画素単位 RGB の対角距離)
+- [x] `extract_bboxes` を連結成分ごとの複数 BBox に対応 (8近傍、最小欠陥面積は成分単位、各 BBox に `max_score`)
+- [x] 手法差が出る難しめの合成サンプル追加 (`tools/make_samples.py`: `PCB-Trace` / `Metal-Scratch` / `Fabric-Weave`、位置ランダム・照明ムラ・正解マスク付き)。正解率 0.40〜0.80 に分散
+- [x] 固定 `scale` を学習データ基準の正規化 `base.ScoreScale` (中央値→0、99%点→1/headroom) に置換 (`gmm_color`, `patchcore_lite`, `local_variance`, `color_hist_diff`)。`patchcore_lite` は KD-tree 探索に変更しメモリ使用を削減
+- [ ] 残る閾値張り付き: `local_variance` は学習3枚の易しいサンプルで 0.99、`patchcore_lite` は `Fabric-Weave` (学習10枚) で 0.99 (正常画像20枚程度で安定)
+- [ ] 残り8手法 (`edge_diff`, `ssim_diff`, `fft_residual`, `pca_patch`, `isolation_forest_patch`, `mahalanobis_global`, `padim_lite`, `pixel_zscore`) も `ScoreScale` へ統一するか検討
+- [ ] `Fabric-Weave` の糸切れ・シミは全手法で未検出 → 本格 PaDiM / PatchCore (CNN 特徴) の評価対象
+- [x] `compare` に画像 AUROC・画素 AUROC・IoU を追加 (`--gt-dir`、既定は `<test-dir>/../ground_truth`)
+- [x] 自動閾値を判定ルールと一致する「領域スコア」基準に変更 (`base.region_score`: 最小欠陥面積以上の領域が残る最大閾値。閾値 = 学習外の正常画像の領域スコアの最大値)。別シードの大きな検証セット (正常40枚+欠陥30枚×3種×12手法) でバランス正解率 0.667→0.684、最悪の誤検出率 0.425→0.20。最適閾値でも 0.744 で、閾値で取り戻せる余地は小さい
+- [ ] 新しい閾値規則の弱点: 学習外の正常画像に1枚でも外れ値があると閾値が上がる (`patchcore_lite` は 0.99 に張り付きやすい)。学習3枚の易しいサンプルでは `color_hist_diff` / `isolation_forest_patch` に誤検出が1枚ずつ出る。許容誤検出率 (分位点) をパラメータ化するか検討
+- [ ] 閾値規則の検証スクリプト (大きな検証セットでの比較) を `tools/` に正式化
+
+## Phase 2: Tauri v2 GUI
+- [ ] 3カラム画像ビュー (入力 / ヒートマップ / BBox)
+- [ ] 閾値・最小欠陥面積スライダーの即時反映
+- [ ] 手法解説パネル (ja / en)
