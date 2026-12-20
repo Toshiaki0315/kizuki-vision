@@ -1,5 +1,5 @@
 /** Cache of engine analyses, shared by the main view and the comparison panel. */
-import type { AnalysisResult, Engine } from "./engine";
+import type { AnalysisOptions, AnalysisResult, Engine } from "./engine";
 
 export interface BatchOutcome {
   results: AnalysisResult[];
@@ -13,21 +13,21 @@ export class ResultStore {
 
   constructor(private readonly engine: Pick<Engine, "analyzeAll">) {}
 
-  private key(method: string, dataset: string, size: number) {
-    return `${dataset}\u0000${method}\u0000${size}`;
+  private key(method: string, dataset: string, opts: AnalysisOptions) {
+    return `${dataset}\u0000${method}\u0000${opts.size}\u0000${opts.preprocess}`;
   }
 
-  get(method: string, dataset: string, size: number): AnalysisResult | undefined {
-    return this.done.get(this.key(method, dataset, size));
+  get(method: string, dataset: string, opts: AnalysisOptions): AnalysisResult | undefined {
+    return this.done.get(this.key(method, dataset, opts));
   }
 
-  analyze(method: string, dataset: string, size: number): Promise<AnalysisResult> {
-    const key = this.key(method, dataset, size);
+  analyze(method: string, dataset: string, opts: AnalysisOptions): Promise<AnalysisResult> {
+    const key = this.key(method, dataset, opts);
     const hit = this.done.get(key);
     if (hit) return Promise.resolve(hit);
     let p = this.pending.get(key);
     if (!p) {
-      p = this.engine.analyzeAll(method, dataset, size).then(
+      p = this.engine.analyzeAll(method, dataset, { ...opts }).then(
         (r) => (this.pending.delete(key), this.done.set(key, r), r),
         (e) => {
           this.pending.delete(key);
@@ -49,7 +49,7 @@ export class ResultStore {
   analyzeMany(
     methods: string[],
     dataset: string,
-    size: number,
+    opts: AnalysisOptions,
     onProgress: (done: number, total: number, running: string[]) => void = () => {},
     isCancelled: () => boolean = () => false,
     concurrency = 1,
@@ -76,7 +76,7 @@ export class ResultStore {
           }
           const i = next++;
           running.add(i);
-          this.analyze(methods[i], dataset, size)
+          this.analyze(methods[i], dataset, opts)
             .then(
               (r) => void (results[i] = r),
               (e) => void errors.push({ method: methods[i], error: String(e) }),

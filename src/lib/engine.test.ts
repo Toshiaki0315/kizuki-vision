@@ -17,10 +17,10 @@ describe("engine client", () => {
     });
     const engine = createEngine(invoke);
     await engine.listDatasets("/root/samples");
-    await engine.analyzeAll("padim_lite", "/root/samples/PCB-Trace", 64);
+    await engine.analyzeAll("padim_lite", "/root/samples/PCB-Trace", { size: 64, preprocess: "align" });
     expect(invoke.mock.calls.map((c) => c[1].payload)).toEqual([
       { cmd: "list_datasets", root: "/root/samples" },
-      { cmd: "analyze_all", method: "padim_lite", dataset: "/root/samples/PCB-Trace", size: 64 },
+      { cmd: "analyze_all", method: "padim_lite", dataset: "/root/samples/PCB-Trace", size: 64, preprocess: "align" },
     ]);
   });
 
@@ -32,7 +32,7 @@ describe("engine client", () => {
 
   it("propagates engine errors", async () => {
     const engine = createEngine(vi.fn().mockRejectedValue("Unknown method: x"));
-    await expect(engine.analyzeAll("x", "/d", 64)).rejects.toBe("Unknown method: x");
+    await expect(engine.analyzeAll("x", "/d", { size: 64, preprocess: "none" })).rejects.toBe("Unknown method: x");
   });
 });
 
@@ -98,19 +98,19 @@ describe("binary maps", () => {
       aspect: 2,
       encoding: { map: "u16le-base64", mask: "u8-base64" },
     };
-    const r = await createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", 64);
+    const r = await createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
     expect(Array.from(r.fit.calibration_maps[0])).toEqual([0, 1]);
     expect(Array.from(r.images[0].anomaly_map)).toEqual([1, 0]);
     expect(Array.from(r.images[0].gt_mask!)).toEqual([1, 0]);
     expect(r.images[1].gt_mask).toBeNull();
     expect(r.aspect).toBe(2);
     expect(r.pixel_auroc).toBeNull(); // older engines send none
-    const withPixel = await createEngine(vi.fn().mockResolvedValue({ ...wire, pixel_auroc: 0.91 })).analyzeAll("m", "/d", 64);
+    const withPixel = await createEngine(vi.fn().mockResolvedValue({ ...wire, pixel_auroc: 0.91 })).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
     expect(withPixel.pixel_auroc).toBe(0.91);
   });
 
   it("rejects an unknown encoding", async () => {
     const wire = { fit: { calibration_maps: [] }, images: [], encoding: { map: "f64", mask: "u8-base64" } };
-    await expect(createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", 64)).rejects.toThrow(/encoding/);
+    await expect(createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" })).rejects.toThrow(/encoding/);
   });
 });

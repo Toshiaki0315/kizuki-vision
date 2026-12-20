@@ -1,6 +1,7 @@
 /** Canvas rendering for the three inspection views. */
 import type { BBox } from "../lib/analysis";
 import { renderHeatmap, renderOverlay } from "../lib/colormap";
+import { scoreHistogram } from "../lib/histogram";
 
 export const VIEW_SIZE = 320;
 
@@ -93,5 +94,92 @@ export function drawDetected(
   for (const b of bboxes) {
     ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
     ctx.fillText(b.maxScore.toFixed(2), b.x * sx + 3, Math.max(12, b.y * sy - 4));
+  }
+}
+
+/** Plot area of the score-distribution chart, in CSS pixels of the canvas. */
+export const HIST_PAD = { left: 28, right: 10, top: 10, bottom: 20 };
+
+export interface HistogramView {
+  normal: number[];
+  defect: number[];
+  threshold: number;
+  auto: number;
+  /** Score of the selected image, marked under the axis. */
+  selected: number | null;
+}
+
+/** Overlaid histograms of normal (green) and defective (red) image scores with the threshold line. */
+export function drawHistogram(canvas: HTMLCanvasElement, view: HistogramView, bins = 20) {
+  const cssW = canvas.clientWidth || 400;
+  const cssH = canvas.clientHeight || 130;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext("2d")!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  const { left, right, top, bottom } = HIST_PAD;
+  const w = cssW - left - right;
+  const h = cssH - top - bottom;
+  const hist = scoreHistogram({ normal: view.normal, defect: view.defect }, bins);
+  const yMax = Math.max(1, hist.max);
+  const x = (v: number) => left + v * w;
+
+  // Axes and labels.
+  ctx.strokeStyle = "#3a4350";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(left, top + h + 0.5);
+  ctx.lineTo(left + w, top + h + 0.5);
+  ctx.stroke();
+  ctx.fillStyle = "#8b95a3";
+  ctx.font = "10px sans-serif";
+  ctx.textAlign = "center";
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) ctx.fillText(String(v), x(v), top + h + 13);
+  ctx.textAlign = "right";
+  ctx.fillText(String(yMax), left - 4, top + 8);
+  ctx.fillText("0", left - 4, top + h);
+
+  // Bars: both groups share a bin, side by side.
+  const binW = w / bins;
+  const groups: [number[], string][] = [
+    [hist.counts.normal, "rgba(63, 185, 80, 0.85)"],
+    [hist.counts.defect, "rgba(248, 81, 73, 0.85)"],
+  ];
+  groups.forEach(([counts, color], g) => {
+    ctx.fillStyle = color;
+    counts.forEach((c, i) => {
+      if (c === 0) return;
+      const bh = (c / yMax) * h;
+      ctx.fillRect(left + i * binW + 1 + (g * (binW - 2)) / 2, top + h - bh, (binW - 2) / 2, bh);
+    });
+  });
+
+  // Auto threshold (dotted) and current threshold (solid).
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = "#8b95a3";
+  ctx.beginPath();
+  ctx.moveTo(x(view.auto), top);
+  ctx.lineTo(x(view.auto), top + h);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "#e6edf3";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x(view.threshold), top);
+  ctx.lineTo(x(view.threshold), top + h);
+  ctx.stroke();
+
+  if (view.selected !== null) {
+    // Above the plot, pointing down at the selected image's score.
+    const sx = x(Math.min(1, Math.max(0, view.selected)));
+    ctx.fillStyle = "#58a6ff";
+    ctx.beginPath();
+    ctx.moveTo(sx, top + 1);
+    ctx.lineTo(sx - 4, top - 6);
+    ctx.lineTo(sx + 4, top - 6);
+    ctx.closePath();
+    ctx.fill();
   }
 }

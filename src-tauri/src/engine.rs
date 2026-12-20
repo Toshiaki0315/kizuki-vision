@@ -333,7 +333,7 @@ mod tests {
             return;
         }
         let result = Engine::new(config).request(json!({"cmd": "ping"})).unwrap();
-        assert_eq!(result, json!({"engine": "kizuki-vision", "methods": 12}));
+        assert_eq!(result, json!({"engine": "kizuki-vision", "methods": 13}));
     }
 
     #[test]

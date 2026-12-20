@@ -101,7 +101,7 @@ describe("sortRows", () => {
 
 describe("CompareRowCache", () => {
   it("computes a row once per analysis result and min area", () => {
-    const compute = vi.fn((r: AnalysisResult, minArea: number) => ({ method: r.fit.method, minArea }) as unknown as CompareRow);
+    const compute = vi.fn((r: AnalysisResult, minArea: number, _fpr?: number) => ({ method: r.fit.method, minArea }) as unknown as CompareRow);
     const cache = new CompareRowCache(compute);
     const a = { fit: { method: "a" } } as unknown as AnalysisResult;
     const b = { fit: { method: "b" } } as unknown as AnalysisResult;
@@ -110,6 +110,16 @@ describe("CompareRowCache", () => {
     cache.get(b, 20);
     cache.get(b, 20);
     expect(compute.mock.calls.map(([r, m]) => `${r.fit.method}:${m}`)).toEqual(["a:20", "a:30", "b:20"]);
+  });
+
+  it("keeps rows for each allowed false-positive rate apart", () => {
+    const compute = vi.fn((r: AnalysisResult, _minArea: number, _fpr: number) => ({ method: r.fit.method }) as unknown as CompareRow);
+    const cache = new CompareRowCache(compute);
+    const a = { fit: { method: "a" } } as unknown as AnalysisResult;
+    cache.get(a, 20);
+    cache.get(a, 20, 0.05);
+    cache.get(a, 20, 0.05);
+    expect(compute.mock.calls.map((c) => c[2])).toEqual([0, 0.05]);
   });
 
   it("uses compareRow by default", () => {

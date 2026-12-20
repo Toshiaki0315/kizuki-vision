@@ -79,4 +79,38 @@ describe("Session", () => {
     s.setMinArea(2.7);
     expect(s.minArea).toBe(3);
   });
+
+  it("gives each image the score that decides OK / NG at any threshold", () => {
+    const s = new Session(result, 2);
+    const scores = s.imageScores();
+    expect(scores.map((x) => x.image)).toEqual(["ng_0.png", "ok_0.png", "x.png"]);
+    expect(scores.map((x) => x.expected)).toEqual(["NG", "OK", null]);
+    expect(scores.map((x) => +x.score.toFixed(6))).toEqual([0.8, 0.3, 0.7]);
+    for (const t of [0.05, 0.3, 0.31, 0.69, 0.7, 0.75, 0.8, 0.81]) {
+      s.setThreshold(t);
+      const labels = s.evaluateAll().map((e) => e.judgement.label);
+      expect(labels, `threshold ${t}`).toEqual(scores.map((x) => (x.score >= t ? "NG" : "OK")));
+    }
+  });
+
+  it("scores the held-out normals the auto threshold comes from", () => {
+    const s = new Session(result, 1);
+    expect(s.calibrationScores().map((v) => +v.toFixed(6))).toEqual([0.2, 0.6]);
+    expect(Math.max(...s.calibrationScores())).toBeCloseTo(s.autoThreshold(), 5);
+    s.setMinArea(2);
+    expect(s.calibrationScores().map((v) => +v.toFixed(6))).toEqual([0.2, 0.2]);
+  });
+
+  it("lowers the auto threshold when some normals may be NG", () => {
+    const s = new Session(result, 1);
+    expect(s.allowedFpr).toBe(0);
+    expect(s.threshold).toBeCloseTo(0.600001, 6);
+    s.setAllowedFpr(0.5); // one of the two normals may be NG: the flat 0.2 one decides
+    expect(s.threshold).toBeCloseTo(0.200001, 6);
+    s.setThreshold(0.4);
+    s.setAllowedFpr(0);
+    expect(s.threshold).toBe(0.4); // a manual threshold stays
+    expect(s.autoThreshold()).toBeCloseTo(0.600001, 6);
+    expect(new Session(result, 1, 0.5).threshold).toBeCloseTo(0.200001, 6);
+  });
 });

@@ -25,7 +25,7 @@ def test_load_image_returns_scaled_rgb(image_dirs):
 def test_list_prints_all_metadata(monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, "--list")
     assert code == 0
-    assert len(json.loads(out)) == 12
+    assert len(json.loads(out)) == 13
 
 
 def test_unknown_method_returns_error(monkeypatch, capsys):

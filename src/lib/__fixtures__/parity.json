@@ -2665,5 +2665,55 @@
     "auto_threshold": 0.250001
    }
   ]
+ },
+ "auto_threshold_fpr": {
+  "normals": [
+   "blob",
+   "diag",
+   "noise",
+   "flat"
+  ],
+  "cases": [
+   {
+    "min_area": 1,
+    "allowed_fpr": 0.0,
+    "auto_threshold": 0.99
+   },
+   {
+    "min_area": 1,
+    "allowed_fpr": 0.25,
+    "auto_threshold": 0.800001
+   },
+   {
+    "min_area": 1,
+    "allowed_fpr": 0.5,
+    "auto_threshold": 0.299801
+   },
+   {
+    "min_area": 1,
+    "allowed_fpr": 0.75,
+    "auto_threshold": 0.250001
+   },
+   {
+    "min_area": 12,
+    "allowed_fpr": 0.0,
+    "auto_threshold": 0.850001
+   },
+   {
+    "min_area": 12,
+    "allowed_fpr": 0.25,
+    "auto_threshold": 0.800001
+   },
+   {
+    "min_area": 12,
+    "allowed_fpr": 0.5,
+    "auto_threshold": 0.250001
+   },
+   {
+    "min_area": 12,
+    "allowed_fpr": 0.75,
+    "auto_threshold": 0.234301
+   }
+  ]
  }
 }

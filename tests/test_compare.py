@@ -20,7 +20,7 @@ def test_expected_label_from_filename(name, expected):
 
 
 def test_registry_does_not_treat_compare_as_method():
-    assert len(discover_methods()) == 12
+    assert len(discover_methods()) == 13
 
 
 def _items():
@@ -71,7 +71,7 @@ def test_compare_methods_manual_threshold_applies_to_all():
 
 def test_compare_methods_default_runs_all_and_rejects_unknown():
     train, tests = _items()
-    assert len(compare.compare_methods(train, tests[:1])["methods"]) == 12
+    assert len(compare.compare_methods(train, tests[:1])["methods"]) == 13
     with pytest.raises(ValueError, match="Unknown method"):
         compare.compare_methods(train, tests, method_ids=["nope"])
 
@@ -131,7 +131,7 @@ def test_cli_errors(monkeypatch, capsys, tmp_path, image_dirs):
 def test_compare_methods_reports_calibration_strategy():
     train, tests = _items()
     loo = compare.compare_methods(train, tests, method_ids=["pixel_zscore"])["methods"][0]
-    assert loo["calibration"] == {"strategy": "loo", "folds": 4, "n_images": 4, "min_area": 20}
+    assert loo["calibration"] == {"strategy": "loo", "folds": 4, "n_images": 4, "min_area": 20, "allowed_fpr": 0.0}
     ins = compare.compare_methods(train, tests, method_ids=["pixel_zscore"], calibration="in_sample")
     assert ins["calibration"] == "in_sample"
     assert ins["methods"][0]["calibration"]["strategy"] == "in_sample"
@@ -292,3 +292,18 @@ def test_pixel_auroc_needs_a_defect_with_a_mask():
     items = [("ok_a.png", np.zeros((2, 2))), ("ng_b.png", np.ones((2, 2)))]
     assert compare.pixel_auroc(items, {}) is None
     assert compare.pixel_auroc([], {}) is None
+
+
+def test_cli_allowed_fpr_reaches_the_calibration(monkeypatch, capsys, image_dirs):
+    train_dir, test_dir = image_dirs
+    code, out = _run(
+        monkeypatch, capsys, "--train-dir", str(train_dir), "--test-dir", str(test_dir),
+        "--methods", "pixel_zscore", "--size", "32", "--allowed-fpr", "0.25",
+    )
+    assert code == 0
+    assert json.loads(out)["methods"][0]["calibration"]["allowed_fpr"] == 0.25
+    code, out = _run(
+        monkeypatch, capsys, "--train-dir", str(train_dir), "--test-dir", str(test_dir),
+        "--methods", "pixel_zscore", "--allowed-fpr", "1.5",
+    )
+    assert code == 1 and "allowed_fpr" in json.loads(out)["error"]

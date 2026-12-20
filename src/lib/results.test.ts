@@ -2,13 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { AnalysisResult } from "./engine";
 import { ResultStore } from "./results";
 
+const o = (size: number, preprocess: "none" | "align" = "none") => ({ size, preprocess });
+
 const fake = (method: string, size = 64) => ({ fit: { method, width: size }, images: [] }) as unknown as AnalysisResult;
 
 function engine(fail: string[] = []) {
   return {
-    analyzeAll: vi.fn(async (method: string, _dataset: string, size: number) => {
+    analyzeAll: vi.fn(async (method: string, _dataset: string, opts: { size: number }) => {
       if (fail.includes(method)) throw `boom ${method}`;
-      return fake(method, size);
+      return fake(method, opts.size);
     }),
   };
 }
@@ -17,25 +19,34 @@ describe("ResultStore", () => {
   it("caches per method, dataset and resolution", async () => {
     const e = engine();
     const store = new ResultStore(e);
-    expect(store.get("a", "/d", 64)).toBeUndefined();
-    await store.analyze("a", "/d", 64);
-    await store.analyze("a", "/d", 64);
-    await store.analyze("a", "/other", 64);
-    await store.analyze("a", "/d", 128);
+    expect(store.get("a", "/d", o(64))).toBeUndefined();
+    await store.analyze("a", "/d", o(64));
+    await store.analyze("a", "/d", o(64));
+    await store.analyze("a", "/other", o(64));
+    await store.analyze("a", "/d", o(128));
     expect(e.analyzeAll.mock.calls).toEqual([
-      ["a", "/d", 64],
-      ["a", "/other", 64],
-      ["a", "/d", 128],
+      ["a", "/d", o(64)],
+      ["a", "/other", o(64)],
+      ["a", "/d", o(128)],
     ]);
-    expect(store.get("a", "/d", 64)).toEqual(fake("a"));
-    expect(store.get("a", "/d", 128)).toEqual(fake("a", 128));
-    expect(store.get("a", "/d", 96)).toBeUndefined();
+    expect(store.get("a", "/d", o(64))).toEqual(fake("a"));
+    expect(store.get("a", "/d", o(128))).toEqual(fake("a", 128));
+    expect(store.get("a", "/d", o(96))).toBeUndefined();
+  });
+
+  it("keeps preprocessed analyses apart", async () => {
+    const e = engine();
+    const store = new ResultStore(e);
+    await store.analyze("a", "/d", o(64));
+    await store.analyze("a", "/d", o(64, "align"));
+    expect(e.analyzeAll).toHaveBeenCalledTimes(2);
+    expect(store.get("a", "/d", o(64, "align"))).toBeDefined();
   });
 
   it("shares a request that is still running", async () => {
     const e = engine();
     const store = new ResultStore(e);
-    const [x, y] = await Promise.all([store.analyze("a", "/d", 64), store.analyze("a", "/d", 64)]);
+    const [x, y] = await Promise.all([store.analyze("a", "/d", o(64)), store.analyze("a", "/d", o(64))]);
     expect(x).toBe(y);
     expect(e.analyzeAll).toHaveBeenCalledTimes(1);
   });
@@ -43,8 +54,8 @@ describe("ResultStore", () => {
   it("does not cache failures", async () => {
     const e = engine(["bad"]);
     const store = new ResultStore(e);
-    await expect(store.analyze("bad", "/d", 64)).rejects.toBe("boom bad");
-    await expect(store.analyze("bad", "/d", 64)).rejects.toBe("boom bad");
+    await expect(store.analyze("bad", "/d", o(64))).rejects.toBe("boom bad");
+    await expect(store.analyze("bad", "/d", o(64))).rejects.toBe("boom bad");
     expect(e.analyzeAll).toHaveBeenCalledTimes(2);
   });
 
@@ -52,7 +63,7 @@ describe("ResultStore", () => {
     const e = engine(["b"]);
     const store = new ResultStore(e);
     const progress: string[] = [];
-    const out = await store.analyzeMany(["a", "b", "c"], "/d", 64, (done, total, running) =>
+    const out = await store.analyzeMany(["a", "b", "c"], "/d", o(64), (done, total, running) =>
       progress.push(`${done}/${total} ${running.join(",")}`),
     );
     expect(out.results.map((r) => r.fit.method)).toEqual(["a", "c"]);
@@ -63,7 +74,7 @@ describe("ResultStore", () => {
   it("stops a batch when cancelled", async () => {
     const store = new ResultStore(engine());
     let calls = 0;
-    const out = await store.analyzeMany(["a", "b", "c"], "/d", 64, () => {}, () => ++calls > 1);
+    const out = await store.analyzeMany(["a", "b", "c"], "/d", o(64), () => {}, () => ++calls > 1);
     expect(out.results.map((r) => r.fit.method)).toEqual(["a"]);
     expect(out.cancelled).toBe(true);
   });
@@ -76,13 +87,13 @@ describe("ResultStore", () => {
       let peak = 0;
       const e = {
         analyzeAll: vi.fn(
-          (method: string, _d: string, size: number) =>
+          (method: string, _d: string, opts: { size: number }) =>
             new Promise<AnalysisResult>((resolve, reject) => {
               peak = Math.max(peak, ++running);
               waiting.set(method, () => {
                 running--;
                 if (method.startsWith("bad")) reject(`boom ${method}`);
-                else resolve(fake(method, size));
+                else resolve(fake(method, opts.size));
               });
             }),
         ),
@@ -102,7 +113,7 @@ describe("ResultStore", () => {
       const batch = store.analyzeMany(
         ["a", "b", "c", "d", "e"],
         "/d",
-        64,
+        o(64),
         (done, total, running) => progress.push(`${done}/${total} ${running.join(",")}`),
         () => false,
         2,
@@ -126,7 +137,7 @@ describe("ResultStore", () => {
     it("collects errors without stopping the others", async () => {
       const m = manual();
       const store = new ResultStore(m.e);
-      const batch = store.analyzeMany(["a", "bad1", "c"], "/d", 64, () => {}, () => false, 3);
+      const batch = store.analyzeMany(["a", "bad1", "c"], "/d", o(64), () => {}, () => false, 3);
       await Promise.resolve();
       expect(m.started()).toEqual(["a", "bad1", "c"]);
       for (const x of ["bad1", "c", "a"]) await m.finish(x);
@@ -139,7 +150,7 @@ describe("ResultStore", () => {
       const m = manual();
       const store = new ResultStore(m.e);
       let cancelled = false;
-      const batch = store.analyzeMany(["a", "b", "c", "d"], "/d", 64, () => {}, () => cancelled, 2);
+      const batch = store.analyzeMany(["a", "b", "c", "d"], "/d", o(64), () => {}, () => cancelled, 2);
       await Promise.resolve();
       cancelled = true;
       await m.finish("a");

@@ -136,17 +136,22 @@ def region_score(amap: np.ndarray, min_area: int = 20, connectivity: int = 8) ->
     return float(vals[lo])
 
 
-def compute_auto_threshold(normal_maps: List[np.ndarray], min_area: int = 20) -> float:
-    """Smallest threshold at which every given normal score map is judged OK.
+def compute_auto_threshold(normal_maps: List[np.ndarray], min_area: int = 20, allowed_fpr: float = 0.0) -> float:
+    """Smallest threshold at which the given normal score maps are judged OK.
 
-    Uses the worst (highest) ``region_score`` of the normal maps, so isolated
-    hot pixels that could never form a defect of ``min_area`` pixels do not
-    raise the threshold. Clipped to [0.05, 0.99].
+    Every normal map is OK with ``allowed_fpr=0``; otherwise up to
+    ``floor(allowed_fpr * n)`` of the ``n`` maps may be NG, so a few odd normal
+    images do not drag the threshold up. Uses the ``region_score`` of the maps,
+    so isolated hot pixels that could never form a defect of ``min_area`` pixels
+    do not raise the threshold. Clipped to [0.05, 0.99].
     """
+    if not 0.0 <= allowed_fpr < 1.0:
+        raise ValueError(f"allowed_fpr must be in [0, 1): {allowed_fpr}")
     if len(normal_maps) == 0:
         return 0.5
-    worst = max(region_score(np.nan_to_num(m, nan=0.0), min_area) for m in normal_maps)
-    return round(float(np.clip(worst + 1e-6, 0.05, 0.99)), 6)
+    scores = sorted((region_score(np.nan_to_num(m, nan=0.0), min_area) for m in normal_maps), reverse=True)
+    allowed_ng = int(np.floor(allowed_fpr * len(scores) + 1e-9))
+    return round(float(np.clip(scores[allowed_ng] + 1e-6, 0.05, 0.99)), 6)
 
 
 @dataclass
@@ -200,10 +205,15 @@ class VisualAnomalyDetectorBase(ABC):
         amap = np.asarray(self.score_map(image), dtype=float)
         return np.clip(np.nan_to_num(amap, nan=0.0), 0.0, 1.0)
 
+    def anomaly_maps(self, images: np.ndarray) -> List[np.ndarray]:
+        """``anomaly_map`` of every image; methods that batch well (CNN) override this."""
+        return [self.anomaly_map(im) for im in images]
+
     def calibrate(
         self,
         normal_images: np.ndarray,
         min_area: int = 20,
+        allowed_fpr: float = 0.0,
     ) -> "VisualAnomalyDetectorBase":
         """Set ``auto_threshold_`` from normal images (call after ``fit``).
 
@@ -212,9 +222,10 @@ class VisualAnomalyDetectorBase(ABC):
         """
         maps = [self.anomaly_map(im) for im in normal_images]
         self.calibration_maps_ = maps
-        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area)
+        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area, allowed_fpr=allowed_fpr)
         self.calibration_ = {
             "strategy": "external", "folds": 1, "n_images": len(normal_images), "min_area": int(min_area),
+            "allowed_fpr": float(allowed_fpr),
         }
         return self
 
@@ -224,6 +235,7 @@ class VisualAnomalyDetectorBase(ABC):
         strategy: str = "loo",
         min_area: int = 20,
         max_folds: int = 10,
+        allowed_fpr: float = 0.0,
     ) -> "VisualAnomalyDetectorBase":
         """Fit on all normal images and set ``auto_threshold_`` from held-out score maps.
 
@@ -238,23 +250,33 @@ class VisualAnomalyDetectorBase(ABC):
         n = len(normal_images)
 
         if strategy == "in_sample" or n < MIN_CV_IMAGES:
-            self.fit(normal_images).calibrate(normal_images, min_area=min_area)
+            self.fit(normal_images).calibrate(normal_images, min_area=min_area, allowed_fpr=allowed_fpr)
             self.calibration_["strategy"] = "in_sample"
             return self
 
         k = max(2, min(n, int(max_folds)))
-        maps: List[np.ndarray] = []
-        for held in np.array_split(np.arange(n), k):
-            fold = type(self)(self.params).fit(np.delete(normal_images, held, axis=0))
-            maps.extend(fold.anomaly_map(normal_images[i]) for i in held)
+        maps = self._held_out_maps(normal_images, np.array_split(np.arange(n), k))
 
         self.fit(normal_images)
         self.calibration_maps_ = maps
-        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area)
+        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area, allowed_fpr=allowed_fpr)
         self.calibration_ = {
             "strategy": "loo" if k == n else "kfold", "folds": k, "n_images": n, "min_area": int(min_area),
+            "allowed_fpr": float(allowed_fpr),
         }
         return self
+
+    def _held_out_maps(self, normal_images: np.ndarray, folds: List[np.ndarray]) -> List[np.ndarray]:
+        """Score map of every image from a model fitted without its fold, in image order.
+
+        ``folds`` are consecutive index ranges. Methods with expensive per-image
+        work (CNN features) override this to share that work across folds.
+        """
+        maps: List[np.ndarray] = []
+        for held in folds:
+            fold = type(self)(self.params).fit(np.delete(normal_images, held, axis=0))
+            maps.extend(fold.anomaly_map(normal_images[i]) for i in held)
+        return maps
 
     def detect(
         self,

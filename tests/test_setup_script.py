@@ -62,6 +62,8 @@ def test_creates_venv_installs_requirements_and_checks(repo):
     venv_python = str(root / ".venv" / "bin" / "python")
     assert f"{fake} -m venv {root / '.venv'}" in calls
     assert f"{venv_python} -m pip install -r {root / 'methods' / 'requirements.txt'}" in calls
+    assert f"{venv_python} -m tools.fetch_weights" in calls
+    assert calls.index("tools.fetch_weights") < calls.index("methods.check_env")
     assert f"{venv_python} -m methods.check_env" in calls
     assert "完了しました" in out.stdout
 

@@ -147,6 +147,7 @@ def compare_methods(
     min_area: int = 20,
     calibration: str = "loo",
     masks: Optional[Dict[str, np.ndarray]] = None,
+    allowed_fpr: float = 0.0,
 ) -> Dict[str, Any]:
     registry = discover_methods()
     ids = list(method_ids) if method_ids else list(registry)
@@ -159,7 +160,7 @@ def compare_methods(
     for method_id in ids:
         cls = registry[method_id]
         t0 = time.perf_counter()
-        det = cls().fit_calibrate(train_images, strategy=calibration, min_area=min_area)
+        det = cls().fit_calibrate(train_images, strategy=calibration, min_area=min_area, allowed_fpr=allowed_fpr)
         fit_ms = (time.perf_counter() - t0) * 1000.0
 
         results, metrics = _evaluate(det, test_items, threshold, min_area, masks)
@@ -214,6 +215,8 @@ def main() -> int:
     parser.add_argument("--size", type=int, default=64)
     parser.add_argument("--calibration", choices=CALIBRATION_STRATEGIES, default="loo",
                         help="Auto-threshold calibration: held-out (loo) or in-sample")
+    parser.add_argument("--allowed-fpr", type=float, default=0.0,
+                        help="Share of held-out normal images the auto threshold may judge NG (0 = none)")
     parser.add_argument("--gt-dir", default=None,
                         help="Ground-truth masks (default: <test-dir>/../ground_truth if it exists)")
     parser.add_argument("--format", choices=["json", "table"], default="json")
@@ -234,7 +237,7 @@ def main() -> int:
         report = compare_methods(
             np.stack([img for _, img in train]), tests,
             method_ids=method_ids, threshold=args.threshold, min_area=args.min_area,
-            calibration=args.calibration, masks=masks,
+            calibration=args.calibration, masks=masks, allowed_fpr=args.allowed_fpr,
         )
     except ValueError as exc:
         return _error(str(exc))

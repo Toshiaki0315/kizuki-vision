@@ -1,5 +1,5 @@
 /** Slider state for one analysis result: everything here runs without the engine. */
-import { autoThreshold, iou, judge, type Judgement, type ScoreMap } from "./analysis";
+import { autoThreshold, iou, judge, regionScore, type Judgement, type ScoreMap } from "./analysis";
 import type { AnalysisResult, ImageResult } from "./engine";
 import { summarize, type Summary } from "./summary";
 
@@ -10,16 +10,27 @@ export interface ImageEvaluation {
   iou: number | null;
 }
 
+/** An image's decision score: it is NG exactly when `score >= threshold` (for the current min area). */
+export interface ImageScore {
+  image: string;
+  expected: "OK" | "NG" | null;
+  score: number;
+}
+
 export class Session {
   readonly result: AnalysisResult;
   private readonly normals: ScoreMap[];
   private readonly maps: ScoreMap[];
-  private autoCache = new Map<number, number>();
+  private autoCache = new Map<string, number>();
+  private scoreCache = new Map<number, number[]>();
+  private calibrationCache = new Map<number, number[]>();
   minArea: number;
+  /** Share of the held-out normals the auto threshold may judge NG. */
+  allowedFpr: number;
   threshold: number;
   auto = true;
 
-  constructor(result: AnalysisResult, minArea: number) {
+  constructor(result: AnalysisResult, minArea: number, allowedFpr = 0) {
     this.result = result;
     const { width, height } = result.fit;
     const toMap = (data: ArrayLike<number>): ScoreMap => ({
@@ -30,17 +41,44 @@ export class Session {
     this.normals = result.fit.calibration_maps.map(toMap);
     this.maps = result.images.map((im) => toMap(im.anomaly_map));
     this.minArea = clampArea(minArea);
+    this.allowedFpr = allowedFpr;
     this.threshold = this.autoThreshold();
   }
 
-  /** Auto threshold for the current min area (recomputed from the held-out normal maps). */
+  /** Auto threshold for the current min area and allowed rate (from the held-out normal maps). */
   autoThreshold(): number {
-    let v = this.autoCache.get(this.minArea);
+    const key = `${this.minArea}:${this.allowedFpr}`;
+    let v = this.autoCache.get(key);
     if (v === undefined) {
-      v = autoThreshold(this.normals, this.minArea);
-      this.autoCache.set(this.minArea, v);
+      v = autoThreshold(this.normals, this.minArea, this.allowedFpr);
+      this.autoCache.set(key, v);
     }
     return v;
+  }
+
+  setAllowedFpr(value: number): void {
+    this.allowedFpr = value;
+    if (this.auto) this.threshold = this.autoThreshold();
+  }
+
+  /** Region score of every analysed image for the current min area. */
+  imageScores(): ImageScore[] {
+    let scores = this.scoreCache.get(this.minArea);
+    if (!scores) {
+      scores = this.maps.map((m) => regionScore(m, this.minArea));
+      this.scoreCache.set(this.minArea, scores);
+    }
+    return this.result.images.map((im, i) => ({ image: im.image, expected: im.expected, score: scores[i] }));
+  }
+
+  /** Region score of every held-out normal map; the auto threshold sits just above the highest. */
+  calibrationScores(): number[] {
+    let scores = this.calibrationCache.get(this.minArea);
+    if (!scores) {
+      scores = this.normals.map((m) => regionScore(m, this.minArea));
+      this.calibrationCache.set(this.minArea, scores);
+    }
+    return scores;
   }
 
   setThreshold(value: number): void {

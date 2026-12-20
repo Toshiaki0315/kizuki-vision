@@ -3,6 +3,16 @@ import type { EnvStatus } from "./setup";
 
 export type Localized<T = string> = { ja?: T; en?: T };
 
+/** Preprocessing the engine applies to every image (and mask) before a method sees it. */
+export type Preprocess = "none" | "align";
+export const PREPROCESSING: readonly Preprocess[] = ["none", "align"];
+
+/** How a dataset is analysed: `size` is the long side of the analysis image in pixels. */
+export interface AnalysisOptions {
+  size: number;
+  preprocess: Preprocess;
+}
+
 export interface MethodInfo {
   id: string;
   name: Localized;
@@ -125,9 +135,10 @@ export function createEngine(invoke: InvokeFn) {
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
     openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),
-    /** `size` is the long side of the analysis image in pixels. */
-    analyzeAll: async (method: string, dataset: string, size: number) =>
-      decodeAnalysis(await request<AnalysisWire>({ cmd: "analyze_all", method, dataset, size })),
+    analyzeAll: async (method: string, dataset: string, opts: AnalysisOptions) =>
+      decodeAnalysis(
+        await request<AnalysisWire>({ cmd: "analyze_all", method, dataset, size: opts.size, preprocess: opts.preprocess }),
+      ),
   };
 }
 

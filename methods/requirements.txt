@@ -4,7 +4,8 @@ scikit-learn>=1.4.0
 pillow>=10.2.0
 pytest>=8.0.0
 pytest-cov>=5.0.0
-# Optional for deep-learning visual inspection:
-# torch>=2.2.0
-# torchvision>=0.17.0
+# CNN features for methods/patchcore_cnn.py (Apple Silicon GPU via MPS).
+torch>=2.6.0
+torchvision>=0.21.0
+# Optional:
 # opencv-python>=4.9.0

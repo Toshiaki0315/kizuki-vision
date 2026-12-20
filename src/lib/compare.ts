@@ -31,8 +31,8 @@ export function auroc(labels: boolean[], scores: number[]): number | null {
   return Math.round((wins / (pos.length * neg.length)) * 1e4) / 1e4;
 }
 
-export function compareRow(result: AnalysisResult, minArea: number): CompareRow {
-  const session = new Session(result, minArea);
+export function compareRow(result: AnalysisResult, minArea: number, allowedFpr = 0): CompareRow {
+  const session = new Session(result, minArea, allowedFpr);
   const evals = session.evaluateAll();
   const labelled = evals.filter((e) => e.image.expected !== null);
   const summary = session.summary();
@@ -68,20 +68,23 @@ export function sortRows(rows: CompareRow[], key: SortKey, dir: SortDir): Compar
 }
 
 /**
- * Rows per analysis result and min area. ResultStore hands out one object per
+ * Rows per analysis result, min area and allowed false-positive rate. ResultStore hands out one object per
  * (method, dataset, resolution), so a finished analysis adds one row instead of
  * recomputing the whole table.
  */
 export class CompareRowCache {
-  private readonly rows = new WeakMap<AnalysisResult, Map<number, CompareRow>>();
+  private readonly rows = new WeakMap<AnalysisResult, Map<string, CompareRow>>();
 
-  constructor(private readonly compute: (result: AnalysisResult, minArea: number) => CompareRow = compareRow) {}
+  constructor(
+    private readonly compute: (result: AnalysisResult, minArea: number, allowedFpr: number) => CompareRow = compareRow,
+  ) {}
 
-  get(result: AnalysisResult, minArea: number): CompareRow {
-    let perArea = this.rows.get(result);
-    if (!perArea) this.rows.set(result, (perArea = new Map()));
-    let row = perArea.get(minArea);
-    if (!row) perArea.set(minArea, (row = this.compute(result, minArea)));
+  get(result: AnalysisResult, minArea: number, allowedFpr = 0): CompareRow {
+    let perResult = this.rows.get(result);
+    if (!perResult) this.rows.set(result, (perResult = new Map()));
+    const key = `${minArea}:${allowedFpr}`;
+    let row = perResult.get(key);
+    if (!row) perResult.set(key, (row = this.compute(result, minArea, allowedFpr)));
     return row;
   }
 }

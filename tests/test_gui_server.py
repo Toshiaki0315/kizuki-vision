@@ -40,12 +40,12 @@ def _call(state, **req):
 
 
 def test_registry_does_not_treat_gui_server_as_method():
-    assert len(discover_methods()) == 12
+    assert len(discover_methods()) == 13
 
 
 def test_ping():
     res = _call(gs.EngineState(), cmd="ping")
-    assert res == {"id": 1, "ok": True, "result": {"engine": "kizuki-vision", "methods": 12}}
+    assert res == {"id": 1, "ok": True, "result": {"engine": "kizuki-vision", "methods": 13}}
 
 
 def test_unknown_command_and_bad_request_are_errors():
@@ -56,7 +56,7 @@ def test_unknown_command_and_bad_request_are_errors():
 
 def test_list_methods_returns_bilingual_metadata():
     res = _call(gs.EngineState(), cmd="list_methods")["result"]
-    assert len(res) == 12
+    assert len(res) == 13
     assert {"ja", "en"} <= set(res[0]["name"]) and "pros" in res[0]
 
 
@@ -294,3 +294,70 @@ def test_pixel_auroc_is_null_without_ground_truth(image_dirs):
     root = image_dirs[0].parent
     res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(root), size=32)["result"]
     assert res["pixel_auroc"] is None
+
+
+def test_analyze_all_maps_every_image_in_one_batch(dataset, monkeypatch):
+    from methods.pixel_zscore import PixelZscoreDetector
+    calls = []
+    real = PixelZscoreDetector.anomaly_maps
+
+    def batched(self, images):
+        calls.append(len(images))
+        return real(self, images)
+
+    monkeypatch.setattr(PixelZscoreDetector, "anomaly_maps", batched)
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)
+    assert res["ok"], res
+    assert calls == [3]
+    times = {r["inference_ms"] for r in res["result"]["images"]}
+    assert len(times) == 1  # per-image share of the batch time
+
+
+@pytest.fixture
+def screws(tmp_path):
+    """Screws at random angles; the defective one has a red spot on the shank."""
+    from test_preprocess import _screw
+    root = tmp_path / "screws"
+    for sub in ("train", "test", "ground_truth"):
+        (root / sub).mkdir(parents=True)
+
+    def save(path, img):
+        Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8)).save(path)
+
+    for i, angle in enumerate([0, 50, 100, 150, 200, 250]):
+        save(root / "train" / f"ok_{i:02d}.png", _screw(angle, 4, -3)[0])
+    save(root / "test" / "ok_00.png", _screw(300)[0])
+    img, mask = _screw(70, -5, 5, marker=True)
+    save(root / "test" / "ng_00.png", img)
+    Image.fromarray(mask.astype(np.uint8) * 255).save(root / "ground_truth" / "ng_00.png")
+    return root
+
+
+def test_preprocessing_defaults_to_none(screws):
+    state = gs.EngineState()
+    plain = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(screws), size=128)["result"]
+    none = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(screws), size=128, preprocess="none")["result"]
+    strip = lambda res: [{k: v for k, v in r.items() if k != "inference_ms"} for r in res["images"]]  # noqa: E731
+    assert strip(plain) == strip(none)
+    assert none["fit"]["cached"] is True
+
+
+def test_alignment_moves_images_and_masks_and_helps_pixel_methods(screws):
+    state = gs.EngineState()
+    req = dict(cmd="analyze_all", method="pixel_zscore", dataset=str(screws), size=128)
+    plain = _call(state, **req)["result"]
+    aligned = _call(state, **req, preprocess="align")["result"]
+    assert aligned["fit"]["cached"] is False  # its own fit
+    by = lambda res, name: next(r for r in res["images"] if r["image"] == name)  # noqa: E731
+    assert by(aligned, "ng_00.png")["input_png"] != by(plain, "ng_00.png")["input_png"]
+    gt_plain, gt_aligned = _mask(by(plain, "ng_00.png")["gt_mask"]), _mask(by(aligned, "ng_00.png")["gt_mask"])
+    assert not np.array_equal(gt_plain, gt_aligned)
+    assert int(gt_aligned.sum()) == pytest.approx(int(gt_plain.sum()), rel=0.3)
+    # Normal screw: far fewer hot pixels once every screw has the same pose.
+    hot = lambda res: (_map(by(res, "ok_00.png")["anomaly_map"]) > 0.5).sum()  # noqa: E731
+    assert hot(aligned) < hot(plain) / 2
+
+
+def test_unknown_preprocessing_is_rejected(screws):
+    res = _call(gs.EngineState(), cmd="fit", method="pixel_zscore", dataset=str(screws), size=64, preprocess="blur")
+    assert res["ok"] is False and "preprocess" in res["error"].lower()

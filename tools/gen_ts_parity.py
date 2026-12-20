@@ -52,6 +52,12 @@ def build() -> Dict[str, Any]:
     ]
     normals = [maps["noise"], maps["flat"]]
     autos = [{"min_area": a, "auto_threshold": compute_auto_threshold(normals, a)} for a in (1, 5, 12, 400)]
+    all_maps = list(maps)  # every map as a "normal": four region scores to choose from
+    fpr_autos = [
+        {"min_area": a, "allowed_fpr": r,
+         "auto_threshold": compute_auto_threshold([maps[k] for k in all_maps], a, allowed_fpr=r)}
+        for a in (1, 12) for r in (0.0, 0.25, 0.5, 0.75)
+    ]
     rng = np.random.default_rng(7)
     auroc_inputs = [
         ([1, 1, 0, 0], [0.9, 0.8, 0.3, 0.1]),  # perfect
@@ -68,6 +74,7 @@ def build() -> Dict[str, Any]:
         "bbox_cases": cases,
         "region_scores": scores,
         "auto_threshold": {"normals": ["noise", "flat"], "cases": autos},
+        "auto_threshold_fpr": {"normals": all_maps, "cases": fpr_autos},
     }
 
 

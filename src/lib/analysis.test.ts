@@ -32,6 +32,34 @@ describe("parity with methods/base.py", () => {
     const normals = parity.auto_threshold.normals.map(map);
     expect(autoThreshold(normals, c.min_area)).toBeCloseTo(c.auto_threshold, 6);
   });
+  it.each(parity.auto_threshold_fpr.cases)("auto threshold min=$min_area allowed=$allowed_fpr", (c) => {
+    const normals = parity.auto_threshold_fpr.normals.map(map);
+    expect(autoThreshold(normals, c.min_area, c.allowed_fpr)).toBeCloseTo(c.auto_threshold, 6);
+  });
+});
+
+describe("allowed false-positive rate", () => {
+  const block = (v: number): ScoreMap => {
+    const data = new Float32Array(36).fill(0.1);
+    for (const i of [7, 8, 9, 13, 14, 15, 19, 20, 21]) data[i] = v;
+    return { width: 6, height: 6, data };
+  };
+  const peaks = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97];
+  const maps = peaks.map(block);
+
+  it("lets that share of the normals be NG", () => {
+    expect(autoThreshold(maps, 9)).toBeCloseTo(0.97, 5);
+    expect(autoThreshold(maps, 9, 0.1)).toBeCloseTo(0.95, 5);
+    expect(autoThreshold(maps, 9, 0.15)).toBeCloseTo(0.95, 5);
+    expect(autoThreshold(maps, 9, 0.2)).toBeCloseTo(0.9, 5);
+    // order of the maps does not matter (the search starts from the highest peaks)
+    expect(autoThreshold([...maps].reverse(), 9, 0.3)).toBeCloseTo(0.8, 5);
+  });
+
+  it("rejects rates outside [0, 1)", () => {
+    expect(() => autoThreshold(maps, 9, -0.1)).toThrow(RangeError);
+    expect(() => autoThreshold(maps, 9, 1)).toThrow(RangeError);
+  });
 });
 
 describe("edge cases", () => {

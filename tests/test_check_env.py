@@ -18,7 +18,11 @@ from methods import check_env
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_reports_ok_in_this_environment():
+def test_reports_ok_in_this_environment(monkeypatch, tmp_path):
+    weights = tmp_path / "hub" / "checkpoints" / "resnet18-f37072fd.pth"
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(b"x")
+    monkeypatch.setenv("TORCH_HOME", str(tmp_path))
     status = check_env.check()
     assert status["ok"] is True
     assert status["missing"] == []
@@ -26,6 +30,7 @@ def test_reports_ok_in_this_environment():
 
 
 def test_lists_missing_packages(monkeypatch):
+    monkeypatch.setattr(check_env, "weights_path", lambda: __import__("pathlib").Path(__file__))
     real = check_env.find_spec
     monkeypatch.setattr(check_env, "find_spec", lambda name: None if name in ("sklearn", "PIL") else real(name))
     status = check_env.check()
@@ -49,6 +54,27 @@ def test_required_packages_match_requirements_txt():
     assert {pkg for pkg, _ in check_env.REQUIRED} == runtime
 
 
+def test_reports_missing_cnn_weights(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORCH_HOME", str(tmp_path))
+    status = check_env.check()
+    assert status["ok"] is False
+    assert status["missing"] == ["resnet18-weights"]
+    (tmp_path / "hub" / "checkpoints").mkdir(parents=True)
+    (tmp_path / "hub" / "checkpoints" / "resnet18-f37072fd.pth").write_bytes(b"x")
+    assert check_env.check()["ok"] is True
+
+
+def test_weights_location_matches_pytorch(monkeypatch, tmp_path):
+    torch = pytest.importorskip("torch")
+    from methods import patchcore_cnn
+    for env in ({"TORCH_HOME": str(tmp_path / "th")}, {"XDG_CACHE_HOME": str(tmp_path / "xdg")}, {}):
+        for k in ("TORCH_HOME", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        assert check_env.weights_path() == patchcore_cnn.weights_path()
+
+
 def test_uses_only_the_standard_library():
     tree = ast.parse((ROOT / "methods" / "check_env.py").read_text())
     imported = set()
@@ -69,5 +95,6 @@ def test_main_prints_json_and_sets_the_exit_code(monkeypatch, capsys, ok):
 
 def test_runs_as_a_module():
     out = subprocess.run([sys.executable, "-m", "methods.check_env"], cwd=ROOT, capture_output=True, text=True)
-    assert out.returncode == 0
-    assert json.loads(out.stdout)["ok"] is True
+    status = json.loads(out.stdout)
+    assert out.returncode == (0 if status["ok"] else 1)
+    assert set(status["missing"]) <= {"resnet18-weights"}  # weights may not be downloaded yet

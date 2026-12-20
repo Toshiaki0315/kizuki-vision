@@ -186,23 +186,36 @@ const BUCKETS = 1024;
 const NEIGHBOURS_8 = [-1, -1, 0, -1, 1, -1, -1, 0, 1, 0, -1, 1, 0, 1, 1, 1];
 const NEIGHBOURS_4 = [0, -1, -1, 0, 1, 0, 0, 1];
 
-/** Smallest threshold at which every normal map is OK, clipped to [0.05, 0.99]. */
-export function autoThreshold(normalMaps: ScoreMap[], minArea: number): number {
+/**
+ * Smallest threshold at which the normal maps are OK, clipped to [0.05, 0.99].
+ * With `allowedFpr` > 0, up to floor(allowedFpr * n) of the n maps may be NG
+ * (same as `compute_auto_threshold` in methods/base.py).
+ */
+export function autoThreshold(normalMaps: ScoreMap[], minArea: number, allowedFpr = 0): number {
+  if (!(allowedFpr >= 0 && allowedFpr < 1)) throw new RangeError(`allowedFpr must be in [0, 1): ${allowedFpr}`);
   if (normalMaps.length === 0) return 0.5;
-  // A map's region score never exceeds its highest pixel: search the maps with the
-  // highest peaks first and stop once no remaining peak can beat the worst so far.
+  const allowedNg = Math.floor(allowedFpr * normalMaps.length + 1e-9);
+  // The threshold sits on the (allowedNg + 1)-th highest region score. A map's region
+  // score never exceeds its highest pixel: search the maps with the highest peaks
+  // first and stop once no remaining peak can enter the top allowedNg + 1.
   const peaks = normalMaps.map((m) => {
     let top = 0;
     for (let i = 0; i < m.data.length; i++) if (m.data[i] > top) top = m.data[i];
     return { m, top };
   });
   peaks.sort((a, b) => b.top - a.top);
-  let worst = 0;
+  const keep = allowedNg + 1;
+  const best: number[] = []; // highest region scores so far, descending, at most `keep`
   for (const { m, top } of peaks) {
-    if (top <= worst) break;
-    worst = Math.max(worst, regionScore(m, minArea));
+    if (best.length === keep && top <= best[keep - 1]) break;
+    const score = regionScore(m, minArea);
+    let i = best.length;
+    while (i > 0 && best[i - 1] < score) i--;
+    best.splice(i, 0, score);
+    if (best.length > keep) best.pop();
   }
-  return round6(Math.min(0.99, Math.max(0.05, worst + 1e-6)));
+  const decisive = best.length === keep ? best[keep - 1] : 0;
+  return round6(Math.min(0.99, Math.max(0.05, decisive + 1e-6)));
 }
 
 export interface Judgement {

@@ -1,7 +1,12 @@
 """Shared fixtures: tiny synthetic OK/NG image folders written as PNG."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+# CNN methods in tests: CPU (deterministic) and random weights (no download, no network).
+os.environ.setdefault("KIZUKI_TORCH_DEVICE", "cpu")
+os.environ.setdefault("KIZUKI_CNN_WEIGHTS", "random")
 
 import numpy as np
 import pytest

@@ -9,4 +9,6 @@ GitHub (`git@github.com:Toshiaki0315/kizuki-vision.git`) へアップロード�
 - `numpy`, `scipy`, `scikit-learn`, `scikit-image`, `pillow`: BSD-3-Clause / HPND
 - `pytest`, `typescript`, `vite`, `vitest`: MIT / Apache-2.0
 - `tauri`, `serde`: MIT / Apache-2.0
-- オプション追加: `torch` (BSD-3-Clause), `opencv-python` (MIT/Apache-2.0)
+- `torch` / `torchvision` (BSD-3-Clause): PatchCore (CNN 特徴) で使用
+- ResNet18 の ImageNet 学習済み重み (torchvision 配布、BSD-3-Clause): セットアップ時に PyTorch のキャッシュへダウンロードし、リポジトリには含めない (`*.pth` は `.gitignore` 済み)
+- オプション追加: `opencv-python` (MIT/Apache-2.0)

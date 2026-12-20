@@ -62,6 +62,49 @@ def test_auto_threshold_depends_on_min_area():
     assert compute_auto_threshold(maps, min_area=5) >= compute_auto_threshold(maps, min_area=40)
 
 
+def _scored_maps(peaks):
+    """One 6x6 map per peak value with a 3x3 block at that value: region score = peak at min_area 9."""
+    maps = []
+    for v in peaks:
+        m = np.full((6, 6), 0.1)
+        m[1:4, 1:4] = v
+        maps.append(m)
+    return maps
+
+
+def test_allowed_fpr_lets_that_share_of_normals_be_ng():
+    from methods.base import defect_mask
+    maps = _scored_maps([0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97])
+    assert compute_auto_threshold(maps, min_area=9) == pytest.approx(0.97, abs=2e-6)
+    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.1) == pytest.approx(0.95, abs=2e-6)
+    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.15) == pytest.approx(0.95, abs=2e-6)
+    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.2) == pytest.approx(0.9, abs=2e-6)
+    thr = compute_auto_threshold(maps, min_area=9, allowed_fpr=0.3)
+    assert sum(defect_mask(m >= thr, 9).any() for m in maps) == 3  # exactly 30 % NG
+
+
+def test_allowed_fpr_below_one_image_changes_nothing():
+    maps = _scored_maps([0.2, 0.5, 0.9])
+    assert compute_auto_threshold(maps, 9, allowed_fpr=0.2) == compute_auto_threshold(maps, 9)
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.0, 1.5])
+def test_allowed_fpr_must_be_a_rate(bad):
+    with pytest.raises(ValueError):
+        compute_auto_threshold(_scored_maps([0.5]), 9, allowed_fpr=bad)
+
+
+def test_fit_calibrate_passes_the_allowed_fpr_on():
+    from methods.pixel_zscore import PixelZscoreDetector
+    rng = np.random.default_rng(3)
+    imgs = np.clip(0.5 + rng.normal(0, 0.03, (10, 12, 12, 3)), 0, 1)
+    imgs[0, 2:8, 2:8] = 0.95  # one odd normal image
+    strict = PixelZscoreDetector().fit_calibrate(imgs, min_area=4)
+    loose = PixelZscoreDetector().fit_calibrate(imgs, min_area=4, allowed_fpr=0.1)
+    assert loose.auto_threshold_ < strict.auto_threshold_
+    assert loose.calibration_["allowed_fpr"] == 0.1 and strict.calibration_["allowed_fpr"] == 0.0
+
+
 # --- extract_bboxes ---------------------------------------------------------
 
 def test_extract_bboxes_returns_empty_below_min_area():
@@ -144,3 +187,14 @@ def test_shrunk_pixel_std_single_image_uses_floor():
     out = shrunk_pixel_std(_normal_set(n=1), prior_weight=4.0, min_std=0.02)
     assert out.shape == (32, 32, 3)
     np.testing.assert_allclose(out, 0.02)
+
+
+def test_anomaly_maps_defaults_to_one_map_per_image():
+    from methods.pixel_zscore import PixelZscoreDetector
+    rng = np.random.default_rng(0)
+    det = PixelZscoreDetector().fit(np.clip(0.5 + rng.normal(0, 0.02, (3, 8, 8, 3)), 0, 1))
+    imgs = np.clip(0.5 + rng.normal(0, 0.05, (2, 8, 8, 3)), 0, 1)
+    maps = det.anomaly_maps(imgs)
+    assert len(maps) == 2
+    for img, m in zip(imgs, maps):
+        np.testing.assert_array_equal(m, det.anomaly_map(img))

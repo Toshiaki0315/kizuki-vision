@@ -1,14 +1,18 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
 import { CompareRowCache, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
-import type { DatasetInfo, Engine, MethodInfo } from "../lib/engine";
+import { PREPROCESSING, type AnalysisOptions, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
+import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
+import { isCorrect, outcome, OUTCOME_KEYS } from "../lib/outcome";
+import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
 import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution } from "../lib/resolution";
 import { ResultStore } from "../lib/results";
 import { describeSetup, type EnvStatus } from "../lib/setup";
 import { Session } from "../lib/session";
 import { fmt, h, pct } from "./dom";
-import { decodePng, drawDetected, drawHeatmap, drawInput, VIEW_SIZE } from "./draw";
+import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, HIST_PAD, VIEW_SIZE } from "./draw";
+import { thresholdFromX } from "../lib/histogram";
 
 const DEFAULT_MIN_AREA = 20;
 const PREFERRED_METHOD = "padim_lite";
@@ -30,6 +34,8 @@ interface Refs {
   compare: HTMLElement;
   views: { input: HTMLCanvasElement; heatmap: HTMLCanvasElement; detected: HTMLCanvasElement };
   viewTitle: HTMLElement;
+  histogram: HTMLCanvasElement;
+  histogramLegend: HTMLElement;
   overlay: HTMLElement;
   error: HTMLElement;
 }
@@ -47,6 +53,7 @@ export class App {
   private minArea = DEFAULT_MIN_AREA;
   /** Long side of the analysis image in pixels. */
   private size = readResolution(localStorage);
+  private allowedFpr = readAllowedFpr(localStorage);
   private showGt = true;
   private loading: string | null = null;
   private error: string | null = null;
@@ -119,9 +126,9 @@ export class App {
     this.error = null;
     this.refreshStatus();
     try {
-      const result = await this.store.analyze(this.methodId, this.dataset.path, this.size);
+      const result = await this.store.analyze(this.methodId, this.dataset.path, this.options);
       if (token !== this.token) return;
-      this.session = new Session(result, this.minArea);
+      this.session = new Session(result, this.minArea, this.allowedFpr);
       this.imageIdx = Math.min(this.imageIdx, result.images.length - 1);
       this.loading = null;
       this.renderDatasetInfo();
@@ -142,14 +149,14 @@ export class App {
     if (!this.dataset) return;
     const token = ++this.compareToken;
     const dataset = this.dataset.path;
-    const size = this.size;
-    const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset, size));
+    const opts = this.options;
+    const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset, opts));
     const name = (id: string) => localize(this.methods.find((m) => m.id === id)!.name, this.lang);
     this.compareErrors = [];
     const out = await this.store.analyzeMany(
       missing,
       dataset,
-      size,
+      opts,
       (done, total, running) => {
         if (token !== this.compareToken) return;
         this.compareProgress = running.length
@@ -174,8 +181,8 @@ export class App {
 
   private compareRows(): CompareRow[] {
     const rows = this.methods.flatMap((m) => {
-      const r = this.store.get(m.id, this.dataset.path, this.size);
-      return r ? [this.rowCache.get(r, this.minArea)] : [];
+      const r = this.store.get(m.id, this.dataset.path, this.options);
+      return r ? [this.rowCache.get(r, this.minArea, this.allowedFpr)] : [];
     });
     return sortRows(rows, this.compareSort.key, this.compareSort.dir);
   }
@@ -245,6 +252,17 @@ export class App {
     // The comparison re-judges every method, so refresh it once the slider is released.
     minArea.addEventListener("change", () => this.renderCompare());
     const autoButton = h("button", { class: "link-button", onclick: () => (this.session?.useAuto(), this.syncSliders(), this.update()) }, this.t("useAuto"));
+    const histogram = h("canvas", { class: "histogram", title: this.t("histogramClick") });
+    const pick = (ev: PointerEvent) => {
+      if (!this.session) return;
+      const rect = histogram.getBoundingClientRect();
+      const plotW = rect.width - HIST_PAD.left - HIST_PAD.right;
+      this.session.setThreshold(thresholdFromX(ev.clientX - rect.left, HIST_PAD.left, plotW));
+      this.syncSliders();
+      this.update();
+    };
+    histogram.addEventListener("pointerdown", (ev) => (histogram.setPointerCapture(ev.pointerId), pick(ev)));
+    histogram.addEventListener("pointermove", (ev) => histogram.hasPointerCapture(ev.pointerId) && pick(ev));
     const gtToggle = h("input", { type: "checkbox", checked: this.showGt });
     gtToggle.addEventListener("change", () => ((this.showGt = gtToggle.checked), this.update()));
 
@@ -264,6 +282,8 @@ export class App {
       methods: h("div", { class: "method-list", role: "radiogroup" }),
       views,
       viewTitle: h("h2", {}),
+      histogram,
+      histogramLegend: h("div", { class: "histogram-legend" }),
       overlay: h("div", { class: "overlay", hidden: true }),
       error: h("div", { class: "error", hidden: true }),
     };
@@ -309,11 +329,20 @@ export class App {
           h("label", { class: "field" }, h("span", {}, this.t("dataset")), datasetSelect),
           folderButtons,
           this.resolutionField(),
+          this.preprocessField(),
           ...this.notices.map((n) => h("div", { class: "notice" }, n)),
           this.refs.datasetInfo,
           h("h3", {}, this.t("method")),
           this.refs.methods,
           h("h3", {}, this.t("imageList")),
+          h("p", { class: "list-legend" }, this.t("listLegend")),
+          h(
+            "div",
+            { class: "image-head", "aria-hidden": "true" },
+            h("span", {}, this.t("imageHeader")),
+            h("span", {}, this.t("verdictHeader")),
+            h("span", {}, this.t("outcomeHeader")),
+          ),
           this.refs.images,
         ),
         h(
@@ -322,6 +351,10 @@ export class App {
           this.refs.viewTitle,
           h("div", { class: "views" }, view("input", "input"), view("heatmap", "heatmap"), view("detected", "detected")),
           h("label", { class: "check" }, gtToggle, " ", this.t("groundTruth"), h("span", { class: "legend gt" }), h("span", { class: "legend box" }), this.t("detected")),
+          h("h3", {}, this.t("histogramTitle")),
+          h("p", { class: "hint" }, this.t("histogramHint")),
+          this.refs.histogram,
+          this.refs.histogramLegend,
           this.refs.overlay,
         ),
         h(
@@ -330,6 +363,7 @@ export class App {
           h("h2", {}, this.t("metricsPanel")),
           h("label", { class: "slider" }, h("span", {}, this.t("threshold")), this.refs.thresholdValue, threshold),
           h("div", { class: "auto-row", title: this.t("autoThresholdHint") }, h("span", {}, `${this.t("autoThreshold")}: `), this.refs.autoValue, autoButton),
+          this.allowedFprField(),
           h("label", { class: "slider" }, h("span", {}, this.t("minArea")), this.refs.minAreaValue, minArea),
           h("hr", {}),
           this.refs.metrics,
@@ -437,6 +471,49 @@ export class App {
     return h("label", { class: "field", title: this.t("resolutionHint") }, h("span", {}, this.t("resolution")), select);
   }
 
+  private get preprocess(): Preprocess {
+    return readPreprocess(localStorage, this.datasetPath);
+  }
+
+  private get options(): AnalysisOptions {
+    return { size: this.size, preprocess: this.preprocess };
+  }
+
+  private preprocessField(): HTMLElement {
+    const select = h("select", { "aria-label": this.t("preprocess"), disabled: this.datasets.length === 0 });
+    for (const p of PREPROCESSING) {
+      select.append(h("option", { value: p, selected: p === this.preprocess }, this.t(preprocessLabelKey(p))));
+    }
+    select.addEventListener("change", () => this.setPreprocess(select.value as Preprocess));
+    return h("label", { class: "field", title: this.t("preprocessHint") }, h("span", {}, this.t("preprocess")), select);
+  }
+
+  private setPreprocess(p: Preprocess) {
+    if (p === this.preprocess) return;
+    writePreprocess(localStorage, this.datasetPath, p);
+    this.session = null;
+    this.cancelCompare();
+    this.renderShell();
+    void this.analyze();
+  }
+
+  private allowedFprField(): HTMLElement {
+    const select = h("select", { "aria-label": this.t("allowedFpr") });
+    for (const rate of ALLOWED_FPRS) {
+      const label = rate === 0 ? this.t("allowedFprZero") : `${Math.round(rate * 100)}%`;
+      select.append(h("option", { value: rate, selected: rate === this.allowedFpr }, label));
+    }
+    select.addEventListener("change", () => {
+      this.allowedFpr = Number(select.value);
+      writeAllowedFpr(localStorage, this.allowedFpr);
+      this.session?.setAllowedFpr(this.allowedFpr);
+      this.syncSliders();
+      this.update();
+      this.renderCompare();
+    });
+    return h("label", { class: "field inline", title: this.t("allowedFprHint") }, h("span", {}, this.t("allowedFpr")), select);
+  }
+
   private setResolution(size: number) {
     if (size === this.size) return;
     this.minArea = scaleMinArea(this.minArea, this.size, size);
@@ -475,6 +552,29 @@ export class App {
 
   // --- dynamic parts -----------------------------------------------------
 
+  private drawScores(selected: number) {
+    const s = this.session;
+    if (!s) return;
+    const scores = s.imageScores();
+    const normal = scores.filter((x) => x.expected === "OK").map((x) => x.score);
+    const defect = scores.filter((x) => x.expected === "NG").map((x) => x.score);
+    drawHistogram(this.refs.histogram, {
+      normal,
+      defect,
+      threshold: s.threshold,
+      auto: s.autoThreshold(),
+      selected: scores[selected]?.score ?? null,
+    });
+    const item = (cls: string, text: string) => h("span", { class: "item" }, h("span", { class: `swatch ${cls}` }), text);
+    this.refs.histogramLegend.replaceChildren(
+      item("normal", this.t("histogramNormal", { n: normal.length })),
+      item("defect", this.t("histogramDefect", { n: defect.length })),
+      item("threshold", this.t("histogramThreshold")),
+      item("auto", this.t("histogramAuto")),
+      item("selected", this.t("histogramSelected")),
+    );
+  }
+
   private syncSliders() {
     const s = this.session;
     const r = this.refs;
@@ -508,16 +608,27 @@ export class App {
     // Image list with verdicts.
     this.refs.images.replaceChildren(
       ...all.map((e, i) => {
-        const correct = e.image.expected === null ? null : e.image.expected === e.judgement.label;
+        const o = outcome(e.image.expected, e.judgement.label);
+        const good = o !== null && isCorrect(o);
         return h(
           "li",
           {},
           h(
             "button",
             { class: `image-item${i === this.imageIdx ? " selected" : ""}`, onclick: () => ((this.imageIdx = i), this.update()) },
-            h("span", { class: "name" }, e.image.image),
-            h("span", { class: `chip ${e.judgement.label.toLowerCase()}` }, e.judgement.label),
-            correct === null ? null : h("span", { class: correct ? "mark ok" : "mark ng", title: `${this.t("expected")}: ${e.image.expected}` }, correct ? "✓" : "✗"),
+            h("span", { class: "name", title: e.image.image }, ...breakAfterUnderscores(e.image.image)),
+            h(
+              "span",
+              { class: `chip ${e.judgement.label.toLowerCase()}`, title: `${this.t("verdictHeader")}: ${e.judgement.label}` },
+              e.judgement.label,
+            ),
+            o === null
+              ? h("span", { class: "outcome muted" }, this.t("noLabel"))
+              : h(
+                  "span",
+                  { class: `outcome ${good ? "ok" : "ng"}`, title: `${this.t(OUTCOME_KEYS[o])} (${this.t("expected")}: ${e.image.expected})` },
+                  good ? `✓ ${this.t("outcomeCorrect")}` : `✗ ${this.t(OUTCOME_KEYS[o])}`,
+                ),
           ),
         );
       }),
@@ -530,6 +641,7 @@ export class App {
     );
     const aspect = s.result.aspect ?? 1;
     drawHeatmap(this.refs.views.heatmap, ev.image.anomaly_map, width, height, aspect);
+    this.drawScores(this.imageIdx);
     const token = this.token;
     const imageIdx = this.imageIdx;
     void decodePng(ev.image.input_png).then((input) => {
@@ -631,4 +743,9 @@ export class App {
     );
     this.refs.compare.replaceChildren(controls, h("div", { class: "table-wrap" }, table));
   }
+}
+
+/** A file name with line-break opportunities after each "_" (ng_missing_pad_00.png wraps at a word). */
+function breakAfterUnderscores(name: string): (string | HTMLElement)[] {
+  return name.split(/(?<=_)/).flatMap((part, i) => (i === 0 ? [part] : [h("wbr", {}), part]));
 }

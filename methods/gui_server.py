@@ -30,6 +30,7 @@ from PIL import Image
 
 from methods.base import CALIBRATION_STRATEGIES
 from methods.compare import expected_label, load_masks, pixel_auroc
+from methods.preprocess import PREPROCESSING, apply as preprocess_image
 from methods.registry import discover_methods, list_method_metadata
 from methods.run_method import IMAGE_EXTS, load_folder
 
@@ -41,7 +42,7 @@ ENCODING = {"map": "u16le-base64", "mask": "u8-base64"}
 MAX_LOADED_DATASETS = 2  # decoded datasets kept in memory (one dataset at two sizes, say)
 
 Signature = Tuple[Tuple[str, str, int, int], ...]
-DetectorKey = Tuple[str, str, int, str, Signature]
+DetectorKey = Tuple[str, str, int, str, str, Signature]  # method, root, size, calibration, preprocess
 
 
 @dataclass
@@ -62,7 +63,7 @@ class LoadedDataset:
 class EngineState:
     detectors: Dict[DetectorKey, Any] = field(default_factory=dict)
     fit_ms: Dict[DetectorKey, float] = field(default_factory=dict)
-    images: Dict[Tuple[str, int], LoadedDataset] = field(default_factory=dict)
+    images: Dict[Tuple[str, int, str], LoadedDataset] = field(default_factory=dict)
 
 
 class RequestError(ValueError):
@@ -140,7 +141,7 @@ def open_folder(path: str) -> List[Dict[str, Any]]:
 
 # --- fitting / analysis ------------------------------------------------------
 
-def _params(req: Dict[str, Any]) -> Tuple[str, Path, int, str]:
+def _params(req: Dict[str, Any]) -> Tuple[str, Path, int, str, str]:
     method = req.get("method")
     if method not in discover_methods():
         raise RequestError(f"Unknown method: {method}")
@@ -153,7 +154,10 @@ def _params(req: Dict[str, Any]) -> Tuple[str, Path, int, str]:
     calibration = req.get("calibration", "loo")
     if calibration not in CALIBRATION_STRATEGIES:
         raise RequestError(f"Unknown calibration strategy: {calibration}")
-    return method, _dataset_dir(str(req.get("dataset", ""))), size, calibration
+    preprocess = req.get("preprocess", "none")
+    if preprocess not in PREPROCESSING:
+        raise RequestError(f"Unknown preprocess: {preprocess!r} (choose {', '.join(PREPROCESSING)})")
+    return method, _dataset_dir(str(req.get("dataset", ""))), size, calibration, preprocess
 
 
 def _signature(root: Path) -> Signature:
@@ -168,8 +172,8 @@ def _signature(root: Path) -> Signature:
     return tuple(out)
 
 
-def _load(state: EngineState, root: Path, size: int) -> LoadedDataset:
-    key = (str(root.resolve()), size)
+def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -> LoadedDataset:
+    key = (str(root.resolve()), size, preprocess)
     signature = _signature(root)
     loaded = state.images.get(key)
     if loaded is not None and loaded.signature == signature:
@@ -182,6 +186,16 @@ def _load(state: EngineState, root: Path, size: int) -> LoadedDataset:
         raise RequestError(f"No training images in: {root / 'train'}")
     test = load_folder(str(root / "test"), (width, height))
     masks = load_masks(str(root / "ground_truth"), (width, height))
+    if preprocess != "none":
+        # Ground-truth masks move with their image; the GUI shows the preprocessed images.
+        train = [(name, preprocess_image(preprocess, img)[0]) for name, img in train]
+        moved = []
+        for name, img in test:
+            img, mask = preprocess_image(preprocess, img, masks.get(name))
+            moved.append((name, img))
+            if mask is not None:
+                masks[name] = mask
+        test = moved
     loaded = LoadedDataset(
         signature=signature, width=width, height=height, aspect=aspect,
         train=np.stack([im for _, im in train]),
@@ -198,12 +212,12 @@ def _load(state: EngineState, root: Path, size: int) -> LoadedDataset:
 
 
 def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any], Any, LoadedDataset]:
-    method, root, size, calibration = _params(req)
-    data = _load(state, root, size)
-    key = (method, str(root.resolve()), size, calibration, data.signature)
+    method, root, size, calibration, preprocess = _params(req)
+    data = _load(state, root, size, preprocess)
+    key = (method, str(root.resolve()), size, calibration, preprocess, data.signature)
     cached = key in state.detectors
     if not cached:
-        for old in [k for k in state.detectors if k[:4] == key[:4]]:  # stale fits of edited files
+        for old in [k for k in state.detectors if k[:5] == key[:5]]:  # stale fits of edited files
             state.detectors.pop(old)
             state.fit_ms.pop(old, None)
         t0 = time.perf_counter()
@@ -241,10 +255,11 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit, det, data = _fit_loaded(state, req)
     images = []
     maps = []
-    for name, img in data.test:
-        t0 = time.perf_counter()
-        amap = det.anomaly_map(img)
-        infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    t0 = time.perf_counter()
+    # One call for all test images: CNN methods batch them on the GPU.
+    amaps = det.anomaly_maps(np.stack([img for _, img in data.test])) if data.test else []
+    infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(amaps), 1), 2)
+    for (name, _img), amap in zip(data.test, amaps):
         maps.append((name, amap))
         images.append({
             "image": name,

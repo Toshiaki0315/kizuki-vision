@@ -4,7 +4,8 @@
 #   bash scripts/setup_python.sh        (from anywhere; also `make setup-py`)
 #
 # Creates <repository>/.venv with a Python >= 3.10, installs
-# methods/requirements.txt into it and checks the result with
+# methods/requirements.txt into it, downloads the pretrained CNN weights into the
+# PyTorch cache (`python -m tools.fetch_weights`) and checks the result with
 # `python -m methods.check_env`. Safe to run again: an existing, working .venv is
 # reused and only updated; one with a missing or too old interpreter is rebuilt.
 # Set KIZUKI_SETUP_PYTHON to choose the interpreter that creates the venv.
@@ -82,6 +83,12 @@ fi
 say "パッケージをインストールします / installing packages (数分かかることがあります / may take a few minutes)"
 "$VENV/bin/python" -m pip install --upgrade pip
 "$VENV/bin/python" -m pip install -r "$REQUIREMENTS"
+
+say "CNN の学習済み重みを用意します / fetching the pretrained CNN weights (約45MB / ~45 MB)"
+if ! (cd "$ROOT" && "$VENV/bin/python" -m tools.fetch_weights); then
+  fail "学習済み重みをダウンロードできませんでした。ネットワーク接続を確認して、もう一度実行してください。
+    Could not download the pretrained weights; check the network connection and run this script again."
+fi
 
 say "インストール結果を確認します / checking the installation"
 if ! (cd "$ROOT" && "$VENV/bin/python" -m methods.check_env); then

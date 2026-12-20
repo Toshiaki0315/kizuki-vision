@@ -14,3 +14,5 @@
 3. Always return normalized anomaly score maps (`0.0` to `1.0`, higher = more anomalous).
 4. Never commit model weights (`*.pt`, `*.onnx`), secrets, or confidential factory images.
 5. Run `make test-py` (`.venv/bin/python -m pytest`) before updating `TASKS.md`.
+6. **ユーザーに見える文章はすべて日本語で書く** (ユーザーは英語を読めません)。対象: 最終的な返答、作業途中の短い経過報告、質問、提案、タスク一覧、コマンドの説明 (Bash の description)。英語の文を1文でも混ぜない。例外はコード・識別子・コード内のコメントと docstring (英語のまま) と、コマンドや出力の引用だけ。コミットメッセージも日本語で書く。
+   - All user-facing text must be in Japanese: final replies, interim progress notes, questions, proposals, task lists and command descriptions. Only code, identifiers, in-code comments/docstrings and quoted output stay in English. Commit messages are Japanese.
