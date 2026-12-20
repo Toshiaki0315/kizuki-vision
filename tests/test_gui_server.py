@@ -96,6 +96,20 @@ def test_fit_returns_calibration_maps_and_caches(dataset):
     assert again["cached"] is True and again["auto_threshold"] == res["auto_threshold"]
 
 
+def test_keeps_the_most_recently_used_fits_only(dataset, monkeypatch):
+    monkeypatch.setattr(gs, "MAX_DETECTORS", 2)
+    state = gs.EngineState()
+    fit = lambda size: _call(state, cmd="fit", method="pixel_zscore", dataset=str(dataset), size=size)["result"]
+    fit(16)
+    fit(24)
+    assert fit(16)["cached"] is True  # used again: now the most recent
+    fit(32)  # one too many: the fit at 24 goes, the one at 16 stays
+    assert sorted(k[2] for k in state.detectors) == [16, 32]
+    assert sorted(k[2] for k in state.fit_ms) == [16, 32]
+    assert fit(16)["cached"] is True
+    assert fit(24)["cached"] is False
+
+
 def test_fit_rejects_unknown_method_and_bad_dataset(dataset, tmp_path):
     state = gs.EngineState()
     assert _call(state, cmd="fit", method="nope", dataset=str(dataset))["ok"] is False

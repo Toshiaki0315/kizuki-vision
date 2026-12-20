@@ -41,6 +41,10 @@ ENCODING = {"map": "u16le-base64", "mask": "u8-base64"}
 
 
 MAX_LOADED_DATASETS = 2  # decoded datasets kept in memory (one dataset at two sizes, say)
+# Fitted detectors kept per engine process, least recently used dropped first: every
+# method at two settings, while the settings search (every resolution x
+# preprocessing) cannot pile up a hundred fits.
+MAX_DETECTORS = 32
 
 Signature = Tuple[Tuple[str, str, int, int], ...]
 # method, root, size, calibration, preprocess, excluded training images, file signature
@@ -249,7 +253,12 @@ def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any]
         det = discover_methods()[method]().fit_calibrate(data.train[kept], strategy=calibration)
         state.fit_ms[key] = round((time.perf_counter() - t0) * 1000.0, 2)
         state.detectors[key] = det
-    det = state.detectors[key]
+    # Most recently used last (dicts keep insertion order).
+    det = state.detectors[key] = state.detectors.pop(key)
+    while len(state.detectors) > MAX_DETECTORS:
+        oldest = next(iter(state.detectors))
+        state.detectors.pop(oldest)
+        state.fit_ms.pop(oldest, None)
     return {
         "method": method,
         "width": data.width,

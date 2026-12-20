@@ -5,7 +5,8 @@
 #
 #   engine/python/    a relocatable CPython (uv's python-build-standalone build),
 #                     the same minor version as .venv, with .venv's packages
-#                     minus the test tools
+#                     minus the test tools and what the engine never loads
+#                     (checked by running every method: methods/self_test.py)
 #   engine/methods/   the analysis code (methods/*.py)
 #   engine/samples/   the sample datasets committed to git
 #   engine/torch/     the pretrained CNN weights (TORCH_HOME)
@@ -67,7 +68,7 @@ fi
 [ -f "$WEIGHTS" ] || fail "学習済み重みがありません。make setup-py を実行してください / weights missing ($WEIGHTS): run make setup-py"
 
 say "出力先 / output: $OUT"
-rm -rf "$OUT"
+rm -rf "${OUT:?}"
 mkdir -p "$OUT"
 # -R keeps the install's symlinks (bin/python3 -> python3.X) as links.
 cp -R "$PYHOME" "$OUT/python"
@@ -86,14 +87,30 @@ rm -f "$STDLIB/EXTERNALLY-MANAGED"
 say "パッケージ / packages"
 DEST="$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 mkdir -p "$DEST"
+# Left out: test tools, the packages' own test suites, and packages the engine
+# never loads (installers, the syntax highlighter, networkx for torch.compile).
 rsync -a \
   --exclude '__pycache__' --exclude '*.pyc' \
   --exclude 'pip' --exclude 'pip-*' \
   --exclude 'pytest*' --exclude '_pytest' --exclude 'py.py' \
   --exclude 'coverage*' --exclude '*coverage.pth' --exclude 'pytest_cov*' \
   --exclude 'pluggy*' --exclude 'iniconfig*' \
+  --exclude 'setuptools*' --exclude '_distutils_hack' --exclude 'distutils-precedence.pth' \
+  --exclude 'pygments*' --exclude 'networkx*' \
+  --exclude 'tests/' --exclude 'test/' \
   --exclude 'torch/include' --exclude 'torch/share' \
   "$SITE/" "$DEST/"
+# The Python install's own installers.
+rm -rf "${DEST:?}"/pip "${DEST:?}"/pip-*.dist-info "${DEST:?}"/setuptools "${DEST:?}"/setuptools-*.dist-info
+
+# Debug symbols are a fifth of the libraries (libtorch_cpu: 377 -> 296 MB). Stripping
+# breaks their signatures, so they are signed again (ad hoc) right away.
+if command -v strip >/dev/null && command -v codesign >/dev/null; then
+  say "デバッグ情報を除く / stripping debug symbols"
+  find "$OUT/python" -type f \( -name '*.so' -o -name '*.dylib' \) -print0 | xargs -0 strip -x -S 2>/dev/null || true
+  find "$OUT/python" -type f \( -name '*.so' -o -name '*.dylib' \) -print0 |
+    xargs -0 -n 200 codesign --force --sign - --timestamp=none 2>/dev/null
+fi
 
 say "解析コード・サンプル・学習済み重み / code, samples, weights"
 mkdir -p "$OUT/methods" "$OUT/torch/hub/checkpoints"
@@ -111,12 +128,18 @@ cp "$WEIGHTS" "$OUT/torch/hub/checkpoints/"
 if [ -z "${KIZUKI_BUNDLE_SKIP_CHECK:-}" ]; then
   say "確認 / check"
   run() {
-    (cd "$OUT" && env -i HOME="$HOME" PATH=/usr/bin:/bin TORCH_HOME="$OUT/torch" \
+    (cd "$OUT" && env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TORCH_HOME="$OUT/torch" \
       PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$PY" "$@")
   }
   run -m methods.check_env >/dev/null || fail "同梱した環境の確認に失敗しました / the bundled environment check failed: $(run -m methods.check_env)"
   echo '{"id": 1, "cmd": "ping"}' | run -m methods.gui_server | grep -q '"ok": true' ||
     fail "同梱したエンジンが応答しません / the bundled engine does not answer"
+  # Every method once on a committed sample: nothing it needs was left out.
+  if [ -d "$OUT/samples/基板配線" ]; then
+    run -m methods.self_test samples/基板配線 >"$OUT.selftest" 2>&1 ||
+      fail "同梱したエンジンで動かない手法があります / some methods fail in the bundled engine: $(tail -1 "$OUT.selftest")"
+    rm -f "$OUT.selftest"
+  fi
 fi
 
 say "完了 / done: $(du -sh "$OUT" | cut -f1)"

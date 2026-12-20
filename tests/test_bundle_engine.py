@@ -25,6 +25,7 @@ case "$*" in
   "-m compileall"*) exit 0 ;;
   "-m methods.check_env") echo '{"ok": '"$FAKE_CHECK_OK"'}'; [ "$FAKE_CHECK_OK" = true ]; exit $? ;;
   "-m methods.gui_server") cat > /dev/null; echo '{"id": 1, "ok": true, "result": {}}' ;;
+  "-m methods.self_test"*) echo '{"ok": '"$FAKE_SELFTEST_OK"'}'; [ "$FAKE_SELFTEST_OK" = true ]; exit $? ;;
 esac
 exit 0
 """
@@ -51,7 +52,8 @@ def setup(tmp_path):
     (pyhome / "lib/python3.13/os.py").write_text("# stdlib\n")
 
     site = tmp_path / "venv/lib/python3.13/site-packages"
-    for pkg in ("numpy", "torch/include", "torch/nn", "pytest", "_pytest", "pip", "numpy/__pycache__"):
+    for pkg in ("numpy", "torch/include", "torch/nn", "pytest", "_pytest", "pip", "numpy/__pycache__",
+                "networkx", "pygments", "setuptools", "scipy/tests", "scipy/linalg/tests", "scipy/linalg"):
         (site / pkg).mkdir(parents=True, exist_ok=True)
     (site / "numpy/__init__.py").write_text("")
     (site / "numpy/__pycache__/x.pyc").write_text("")
@@ -69,6 +71,7 @@ def setup(tmp_path):
         "KIZUKI_BUNDLE_WEIGHTS": str(weights),
         "FAKE_VERSION": "3.13",
         "FAKE_CHECK_OK": "true",
+        "FAKE_SELFTEST_OK": "true",
         "FAKE_LOG": str(tmp_path / "log"),
     }
     return repo, out, env
@@ -76,7 +79,7 @@ def setup(tmp_path):
 
 def run(repo: Path, env: dict) -> subprocess.CompletedProcess:
     settings = Path(env["FAKE_LOG"]).parent / "fake.sh"
-    settings.write_text("".join(f"{k}='{env[k]}'\n" for k in ("FAKE_VERSION", "FAKE_CHECK_OK", "FAKE_LOG")))
+    settings.write_text("".join(f"{k}='{env[k]}'\n" for k in ("FAKE_VERSION", "FAKE_CHECK_OK", "FAKE_SELFTEST_OK", "FAKE_LOG")))
     return subprocess.run(
         ["bash", str(repo / "scripts" / "bundle_engine.sh")], env=env, capture_output=True, text=True, timeout=60
     )
@@ -90,8 +93,10 @@ def test_builds_a_self_contained_engine(setup):
     site = out / "python/lib/python3.13/site-packages"
     assert (site / "numpy/__init__.py").exists() and (site / "torch/nn").is_dir()
     # Test tools, caches and build-only files stay out.
-    for gone in ("pytest", "_pytest", "pip", "coverage", "a1_coverage.pth", "torch/include", "numpy/__pycache__"):
+    for gone in ("pytest", "_pytest", "pip", "coverage", "a1_coverage.pth", "torch/include", "numpy/__pycache__",
+                 "networkx", "pygments", "setuptools", "scipy/tests", "scipy/linalg/tests"):
         assert not (site / gone).exists(), gone
+    assert (site / "scipy/linalg").is_dir()
     for gone in ("include", "share", "lib/python3.13/test", "lib/python3.13/tkinter"):
         assert not (out / "python" / gone).exists(), gone
     assert (out / "python/lib/python3.13/os.py").exists()
@@ -129,3 +134,21 @@ def test_skipping_the_check(setup):
     r = run(repo, {**env, "FAKE_CHECK_OK": "false", "KIZUKI_BUNDLE_SKIP_CHECK": "1"})
     assert r.returncode == 0, r.stderr
     assert "methods.check_env" not in Path(env["FAKE_LOG"]).read_text()
+
+
+def test_runs_every_method_on_the_committed_sample(setup):
+    repo, out, env = setup
+    sample = repo / "samples/基板配線/test"
+    sample.mkdir(parents=True)
+    (sample / "ok_0.png").write_text("png")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "samples"], cwd=repo, check=True)
+    r = run(repo, env)
+    assert r.returncode == 0, r.stderr
+    assert (out / "samples/基板配線/test/ok_0.png").exists()
+    assert "-m methods.self_test samples/基板配線" in Path(env["FAKE_LOG"]).read_text()
+
+    r = run(repo, {**env, "FAKE_SELFTEST_OK": "false"})
+    assert r.returncode != 0
+    assert "動かない手法" in r.stderr
+

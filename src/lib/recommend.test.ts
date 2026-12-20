@@ -20,17 +20,37 @@ const row = (method: string, correct: number, n: number, inferMs: number, imageA
 describe("recommend", () => {
   it("takes the most accurate method when it is clearly better", () => {
     const r = recommend([row("a", 190, 200, 5), row("b", 120, 200, 1), row("c", 100, 200, 0.5)]);
-    expect(r).toEqual({ method: "a", contenders: ["a"], mostAccurate: "a", speedup: 1 });
+    expect(r).toEqual({ method: "a", contenders: ["a"], mostAccurate: "a", speedup: 1, reason: "clear" });
   });
 
-  it("takes the fastest of the methods the test images cannot tell apart", () => {
+  it("takes the fastest of the methods the test images cannot tell apart, when clearly faster", () => {
     const r = recommend([row("slow", 185, 200, 6), row("fast", 180, 200, 2), row("weak", 100, 200, 0.1)]);
-    expect(r).toMatchObject({ method: "fast", contenders: ["slow", "fast"], mostAccurate: "slow" });
+    expect(r).toMatchObject({ method: "fast", contenders: ["slow", "fast"], mostAccurate: "slow", reason: "faster" });
     expect(r!.speedup).toBeCloseTo(3);
   });
 
+  it("keeps the most accurate when the tied ones are only a little faster", () => {
+    // 4.1 vs 3.5 ms: not worth 87% -> 82%.
+    const r = recommend([row("best", 174, 200, 4.1), row("quick", 164, 200, 3.5)]);
+    expect(r).toMatchObject({ method: "best", mostAccurate: "best", speedup: 1, reason: "accurate" });
+    expect(recommend([row("best", 174, 200, 6), row("quick", 164, 200, 4)])!.method).toBe("quick"); // exactly 1.5x
+  });
+
+  it("does not trade more than 5 points of accuracy for speed, however wide the intervals", () => {
+    // 10 test images: 9/10 and 6/10 cannot be told apart, but 30 points is no trade.
+    const r = recommend([row("cnn", 9, 10, 9), row("tiny", 6, 10, 0.1), row("edge", 9, 10, 0.4)]);
+    expect(r!.contenders).toContain("tiny");
+    expect(r).toMatchObject({ method: "edge", reason: "faster" });
+    expect(recommend([row("cnn", 9, 10, 9), row("tiny", 6, 10, 0.1)])).toMatchObject({ method: "cnn", reason: "accurate" });
+  });
+
+  it("says when the most accurate is also the fastest of the tied ones", () => {
+    expect(recommend([row("best", 174, 200, 1), row("slow", 170, 200, 5)])!.reason).toBe("fastest");
+  });
+
   it("breaks a speed tie by image AUROC, then accuracy", () => {
-    expect(recommend([row("a", 9, 10, 1, 0.8), row("b", 8, 10, 1, 0.95)])!.method).toBe("b");
+    // Same speed: the most accurate stays, ties of accuracy go to image AUROC.
+    expect(recommend([row("a", 9, 10, 1, 0.8), row("b", 9, 10, 1, 0.95)])!.method).toBe("b");
     expect(recommend([row("a", 8, 10, 1), row("b", 9, 10, 1)])!.method).toBe("b");
   });
 

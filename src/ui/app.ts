@@ -1,5 +1,6 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
 import {
+  compareRow,
   CompareRowCache,
   indistinguishableFromBest,
   sortRows,
@@ -29,6 +30,7 @@ import { describeSetup, type EnvStatus } from "../lib/setup";
 import { Session, SessionCache } from "../lib/session";
 import { ciRange, fmt, h, pct } from "./dom";
 import { recommend } from "../lib/recommend";
+import { recommendSetting, bestPerSetting, runPool, sameSetting, searchGrid, type Setting, type SettingPick, type SettingRows } from "../lib/search";
 import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, exportImagePng, HIST_PAD, VIEW_SIZE } from "./draw";
 import {
   comparisonTable,
@@ -119,6 +121,19 @@ export class App {
   private compareProgress: string | null = null;
   private compareErrors: string[] = [];
   private compareToken = 0;
+  /** The settings search: its progress while it runs, its outcome after. */
+  private searchProgress: string | null = null;
+  private searchToken = 0;
+  private search: {
+    dataset: string;
+    exclude: string;
+    /** Conditions the rows were judged under (min area at `size`). */
+    minArea: number;
+    size: number;
+    allowedFpr: number;
+    results: SettingRows[];
+    errors: string[];
+  } | null = null;
   /** Set while the Python environment is not ready: the setup screen is shown instead. */
   private setup: { status: EnvStatus; checking: boolean; retried: boolean } | null = null;
   /** Analyses the backend runs at once (engine processes). */
@@ -197,6 +212,8 @@ export class App {
       this.renderDatasetInfo();
       this.syncSliders();
       this.update();
+      // The method just analysed joins the comparison table.
+      this.renderCompare();
     } catch (e) {
       if (token === this.token) this.setError(e);
     }
@@ -235,6 +252,154 @@ export class App {
     this.compareErrors = out.errors.map((e) => `${name(e.method)} (${e.error})`);
     this.renderCompare();
     if (this.listMode !== "test") this.update();
+  }
+
+  /**
+   * Every method under every resolution x preprocessing, judged with the current
+   * min area (scaled to each resolution) and allowed false-positive rate. Only the
+   * comparison rows are kept: whole results at every setting would not fit in memory.
+   */
+  private async searchSettings(): Promise<void> {
+    if (!this.dataset || this.searchProgress) return;
+    const token = ++this.searchToken;
+    const dataset = this.dataset.path;
+    const exclude = this.exclusions;
+    const [fromSize, minArea, allowedFpr] = [this.size, this.minArea, this.allowedFpr];
+    const grid = searchGrid();
+    const methods = this.methods.map((m) => m.id);
+    const tasks = grid.flatMap((setting) => methods.map((method) => ({ setting, method })));
+    const settingName = (st: Setting) => this.settingLabel(st);
+    this.searchProgress = this.t("searchProgress", { done: 0, total: tasks.length });
+    this.renderCompare();
+    const out = await runPool(
+      tasks,
+      this.workers,
+      async ({ setting, method }) => {
+        const opts = { size: setting.size, preprocess: setting.preprocess, exclude };
+        const result = this.store.get(method, dataset, opts) ?? (await this.engine.analyzeAll(method, dataset, opts));
+        return compareRow(result, scaleMinArea(minArea, fromSize, setting.size), allowedFpr);
+      },
+      (done, total) => {
+        if (token !== this.searchToken) return;
+        this.searchProgress = this.t("searchProgress", { done, total });
+        this.renderCompare();
+      },
+      () => token !== this.searchToken,
+    );
+    if (token !== this.searchToken) return;
+    this.searchProgress = null;
+    this.search = {
+      dataset,
+      exclude: exclude.join("\u0001"),
+      minArea,
+      size: fromSize,
+      allowedFpr,
+      results: grid.map((setting) => ({
+        setting,
+        rows: tasks.flatMap((t, i) => (sameSetting(t.setting, setting) && out.results[i] ? [out.results[i]!] : [])),
+      })),
+      errors: out.errors.map((e) => `${settingName(e.task.setting)}・${this.methodName(e.task.method)}`),
+    };
+    this.renderCompare();
+  }
+
+  private cancelSearch() {
+    this.searchToken++;
+    this.searchProgress = null;
+  }
+
+  private settingLabel(st: Setting): string {
+    return `${st.size} px・${this.t(preprocessLabelKey(st.preprocess))}`;
+  }
+
+  /** Switch to a setting and method found by the search. */
+  private applySetting({ setting, row }: SettingPick) {
+    if (this.loading !== null) return;
+    if (setting.preprocess !== this.preprocess) writePreprocess(localStorage, this.datasetPath, setting.preprocess);
+    if (setting.size !== this.size) {
+      this.minArea = scaleMinArea(this.minArea, this.size, setting.size);
+      this.size = setting.size;
+      writeResolution(localStorage, setting.size);
+    }
+    this.methodId = row.method;
+    this.session = null;
+    this.cancelCompare();
+    this.renderShell();
+    void this.analyze();
+  }
+
+  /** The search's outcome for this dataset: the setting to use, and the best method of each. */
+  private searchView(name: (id: string) => string): HTMLElement[] {
+    const s = this.search;
+    if (!s || s.dataset !== this.dataset.path || s.exclude !== this.exclusions.join("\u0001")) return [];
+    const rec = recommendSetting(s.results);
+    const current = (p: SettingPick) =>
+      p.setting.size === this.size && p.setting.preprocess === this.preprocess && p.row.method === this.methodId;
+    const tied = new Set(rec?.contenders ?? []);
+    const stale = scaleMinArea(s.minArea, s.size, this.size) !== this.minArea || s.allowedFpr !== this.allowedFpr;
+    const label = (p: SettingPick) => `${this.settingLabel(p.setting)}・${name(p.row.method)}`;
+    const others = rec ? rec.contenders.length - 1 : 0;
+    const why = !rec
+      ? ""
+      : {
+          clear: () => this.t("searchClear"),
+          fastest: () => this.t("searchTiedFastest", { n: others }),
+          accurate: () => this.t("searchTiedAccurate", { n: others }),
+          faster: () => this.t("searchFaster", { best: label(rec.mostAccurate), n: others, times: rec.speedup.toFixed(1) }),
+        }[rec.reason]();
+    const picks = bestPerSetting(s.results);
+    const table = h(
+      "table",
+      { class: "compare-table search-table" },
+      h(
+        "thead",
+        {},
+        h("tr", {}, ...["searchColSetting", "searchColMethod", "colAccuracy", "inferShort"].map((k) => h("th", {}, this.t(k as MessageKey)))),
+      ),
+      h(
+        "tbody",
+        {},
+        ...picks.map((p) => {
+          const inContention = [...tied].some((c) => sameSetting(c.setting, p.setting) && c.row.method === p.row.method);
+          return h(
+            "tr",
+            {
+              class: [current(p) ? "selected" : "", inContention ? "tie-best" : ""].join(" ").trim(),
+              title: this.t("searchRowHint"),
+              onclick: () => this.applySetting(p),
+            },
+            h("td", {}, this.settingLabel(p.setting)),
+            h("td", {}, name(p.row.method)),
+            h("td", { class: "num" }, pct(p.row.accuracy), h("span", { class: "ci" }, ciRange(p.row.ci.accuracy))),
+            h("td", { class: "num" }, fmt(p.row.inferMs, 1, " ms")),
+          );
+        }),
+      ),
+    );
+    return [
+      h(
+        "div",
+        { class: "recommend search-result" },
+        h("h3", {}, this.t("searchTitle")),
+        rec
+          ? h(
+              "p",
+              {},
+              h("strong", {}, `${this.t("recommendLabel")}: ${label(rec.pick)}`),
+              ` — ${this.t("colAccuracy")} ${pct(rec.pick.row.accuracy)} (${this.t("ciLabel")} ${ciRange(rec.pick.row.ci.accuracy)})、${this.t("inferShort")} ${fmt(rec.pick.row.inferMs, 1, " ms")}`,
+            )
+          : h("p", { class: "muted" }, this.t("searchNoLabels")),
+        why ? h("p", { class: "hint" }, why) : null,
+        stale ? h("p", { class: "search-stale" }, this.t("searchStale")) : null,
+        s.errors.length ? h("p", { class: "error-text" }, this.t("searchErrors", { list: s.errors.join("、") })) : null,
+        rec
+          ? current(rec.pick)
+            ? h("span", { class: "muted" }, this.t("searchInUse"))
+            : h("button", { class: "small", onclick: () => this.applySetting(rec.pick) }, this.t("searchApply"))
+          : null,
+        h("div", { class: "table-wrap" }, table),
+      ),
+    ];
   }
 
   private cancelCompare() {
@@ -276,6 +441,7 @@ export class App {
     this.trainSel = null;
     this.session = null;
     this.cancelCompare();
+    this.cancelSearch();
     this.renderShell();
     if (this.dataset) void this.analyze();
   }
@@ -1329,16 +1495,13 @@ export class App {
     if (!rec) return [];
     const row = rows.find((r) => r.method === rec.method)!;
     const others = rec.contenders.filter((m) => m !== rec.method);
-    const why =
-      others.length === 0
-        ? this.t("recommendClear")
-        : rec.method === rec.mostAccurate
-          ? this.t("recommendTiedFastest", { others: others.map(name).join("、") })
-          : this.t("recommendFaster", {
-              best: name(rec.mostAccurate),
-              others: others.map(name).join("、"),
-              times: rec.speedup.toFixed(1),
-            });
+    const list = others.map(name).join("、");
+    const why = {
+      clear: () => this.t("recommendClear"),
+      fastest: () => this.t("recommendTiedFastest", { others: list }),
+      accurate: () => this.t("recommendTiedAccurate", { others: list }),
+      faster: () => this.t("recommendFaster", { best: name(rec.mostAccurate), others: list, times: rec.speedup.toFixed(1) }),
+    }[rec.reason]();
     return [
       h(
         "div",
@@ -1372,11 +1535,21 @@ export class App {
           rows.length === 0 ? this.t("compareRun") : this.t("compareRunMissing", { n: missing }),
         ),
       );
+    if (this.searchProgress)
+      controls.append(
+        h("span", { class: "progress" }, this.searchProgress),
+        h("button", { class: "small", onclick: () => (this.cancelSearch(), this.renderCompare()) }, this.t("searchCancel")),
+      );
+    else if (!this.compareProgress)
+      controls.append(
+        h("button", { class: "small", title: this.t("searchHint"), onclick: () => void this.searchSettings() }, this.t("searchRun")),
+      );
     if (this.compareErrors.length > 0)
       controls.append(h("span", { class: "error-text" }, this.t("compareErrors", { methods: this.compareErrors.join(", ") })));
+    const searched = this.searchView(name);
 
     if (rows.length === 0) {
-      this.refs.compare.replaceChildren(controls, h("p", { class: "muted" }, this.t("compareEmpty")));
+      this.refs.compare.replaceChildren(controls, ...searched, h("p", { class: "muted" }, this.t("compareEmpty")));
       return;
     }
     const cols: [SortKey, MessageKey, (r: CompareRow) => string][] = [
@@ -1442,7 +1615,13 @@ export class App {
             h("span", { class: "tie-swatch" }),
             ties.size > 1 ? this.t("compareTieNote", { n: ties.size - 1 }) : this.t("compareTieNone"),
           );
-    this.refs.compare.replaceChildren(controls, ...this.recommendation(rows, missing, name), h("div", { class: "table-wrap" }, table), note);
+    this.refs.compare.replaceChildren(
+      controls,
+      ...searched,
+      ...this.recommendation(rows, missing, name),
+      h("div", { class: "table-wrap" }, table),
+      note,
+    );
   }
 }
 

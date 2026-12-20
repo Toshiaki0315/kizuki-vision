@@ -342,7 +342,7 @@ describe("App", () => {
 
   it("compares every method with intervals and shades the ones the test images cannot tell apart", async () => {
     await startApp();
-    await click("全手法を解析");
+    await click("残り 2 手法を解析"); // the method shown first is already in the table
     const table = document.querySelector(".compare-table")!;
     expect(table.querySelectorAll("tbody tr")).toHaveLength(3);
     expect(table.querySelector("tbody td .ci")?.textContent).toMatch(/^\d+–\d+%$/);
@@ -375,7 +375,7 @@ describe("App", () => {
     expect(training.split("\r\n")[1]).toMatch(/^"?ok_5\.png"?,0\.9,1,"?はい"?/);
 
     // Once every method is compared, the label check comes along.
-    await click("全手法を解析");
+    await click("残り 2 手法を解析"); // the method shown first is already in the table
     engine.exportWrite.mockClear();
     await click("フォルダを選んで書き出す");
     const again = engine.exportWrite.mock.calls.flatMap((c) => c[1] as { path: string; text?: string }[]);
@@ -413,5 +413,41 @@ describe("App", () => {
     section().dispatchEvent(new Event("toggle"));
     await startApp();
     expect(section().open).toBe(true);
+  });
+
+  it("searches every resolution x preprocessing and switches to a setting found", async () => {
+    const engine = await startApp();
+    const before = engine.analyzeAll.mock.calls.length;
+    await click("最適な設定を探す");
+    // 4 resolutions x 2 preprocessings x 3 methods, the one already analysed reused.
+    expect(engine.analyzeAll.mock.calls.length - before).toBe(23);
+    const box = document.querySelector(".search-result")!;
+    // Every setting scores the same here: the smallest, plainest one, already in use.
+    expect(box.textContent).toContain("おすすめ: 64 px・なし・手法 padim_lite");
+    expect(box.textContent).toContain("今の設定です");
+    const rows = [...box.querySelectorAll<HTMLElement>("tbody tr")];
+    expect(rows).toHaveLength(8);
+    expect(rows.every((r) => r.classList.contains("tie-best"))).toBe(true);
+
+    rows.find((r) => r.textContent?.startsWith("160 px・位置合わせ"))!.click();
+    await settle();
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("padim_lite", DATASET.path, { size: 160, preprocess: "align", exclude: [] });
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="前処理"]')!.value).toBe("align");
+    // The outcome stays, now marking the setting in use.
+    expect(document.querySelector(".search-result tr.selected")?.textContent).toContain("160 px・位置合わせ");
+    // The comparison table shows the method analysed at the new setting.
+    const compared = [...document.querySelectorAll(".compare-table:not(.search-table) tbody tr")].map((r) => r.textContent);
+    expect(compared).toHaveLength(1);
+    expect(compared[0]).toContain("手法 padim_lite");
+  });
+
+  it("can stop a search", async () => {
+    const engine = await startApp();
+    const before = engine.analyzeAll.mock.calls.length;
+    void click("最適な設定を探す");
+    await click("中止");
+    expect(engine.analyzeAll.mock.calls.length - before).toBeLessThan(23);
+    expect(document.querySelector(".search-result")).toBeNull();
+    expect(document.body.textContent).toContain("最適な設定を探す");
   });
 });

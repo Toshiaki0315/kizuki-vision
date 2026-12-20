@@ -202,3 +202,6 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 0
 .export-section summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 6px; }
 .export-section .hint { margin: 0 0 8px; }
 .info { color: var(--accent); cursor: help; }
+.search-result h3 { margin: 0 0 6px; }
+.search-table { margin-top: 6px; }
+.search-stale { color: var(--warn); font-size: 12px; margin: 0 0 6px; }
