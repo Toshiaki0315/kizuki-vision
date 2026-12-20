@@ -15,7 +15,7 @@
 
 ## クイックスタート (macOS)
 ```bash
-make setup-py
+make setup-py  # = bash scripts/setup_python.sh (Python 3.10 以上で .venv を作成)
 make test-py
 make compare   # 全サンプル × 全手法の比較表 (正解率・画像/画素 AUROC・IoU)
 make dev       # デスクトップアプリを開発モードで起動 (初回は npm install も実行)
@@ -55,7 +55,7 @@ make screws
 
 学習は手法・データセットを選んだときに1回だけ Python で行い、スライダーの操作は TypeScript 側で即座に再判定します。最小欠陥面積を変えると自動閾値も追従し、閾値を手で動かした後は「自動閾値に戻す」で戻せます。右上のボタンで日本語 / English を切り替えます。
 
-Python エンジンはリポジトリの `.venv/bin/python` で `python -m methods.gui_server` として起動します。場所は環境変数 `KIZUKI_ROOT` (リポジトリ) と `KIZUKI_PYTHON` (インタープリター) で変更できます。エンジンは必要に応じて最大3プロセスまで起動し、全手法比較で並行して使います (`KIZUKI_ENGINE_WORKERS` で 1〜8 に変更可)。
+Python エンジンはリポジトリの `.venv/bin/python` で `python -m methods.gui_server` として起動します。起動時に Python と必要なパッケージがそろっているかを確認し (`python -m methods.check_env`)、無ければ画面にセットアップ用スクリプトの実行コマンド (`bash '<リポジトリ>/scripts/setup_python.sh'`) を表示します。ターミナルで実行してから「もう一度確認」を押すと、そのまま使い始められます。スクリプトは Python 3.10 以上を探して `.venv` を作り (見つからなければ Homebrew などでのインストール方法を表示)、`methods/requirements.txt` をインストールして確認します。何度実行しても安全です。場所は環境変数 `KIZUKI_ROOT` (リポジトリ) と `KIZUKI_PYTHON` (インタープリター) で変更できます。エンジンは必要に応じて最大3プロセスまで起動し、全手法比較で並行して使います (`KIZUKI_ENGINE_WORKERS` で 1〜8 に変更可)。
 
 TS の判定ロジックは `methods/base.py` から生成したフィクスチャで Python と一致することを検証しています。`base.py` の判定を変えたら次を実行してフィクスチャを更新してください。
 

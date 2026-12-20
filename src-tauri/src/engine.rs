@@ -36,19 +36,16 @@ impl EngineConfig {
     ///
     /// `KIZUKI_ROOT` overrides the project root (default: the repository this
     /// binary was built from). `KIZUKI_PYTHON` overrides the interpreter
-    /// (default: `<root>/.venv/bin/python`, falling back to `python3`).
+    /// (default: `<root>/.venv/bin/python`, made by `scripts/setup_python.sh`).
+    /// There is no fallback to a system Python: when the venv is missing,
+    /// `setup::check_environment` reports it and the GUI asks for the script.
     pub fn resolve(root_env: Option<String>, python_env: Option<String>) -> Self {
         let workdir = root_env
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
-        let program = python_env.map(PathBuf::from).unwrap_or_else(|| {
-            let venv = workdir.join(".venv/bin/python");
-            if venv.exists() {
-                venv
-            } else {
-                PathBuf::from("python3")
-            }
-        });
+        let program = python_env
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workdir.join(".venv/bin/python"));
         Self {
             program,
             args: vec!["-m".into(), "methods.gui_server".into()],
@@ -222,16 +219,17 @@ mod tests {
     }
 
     #[test]
-    fn resolve_falls_back_to_python3_without_venv() {
+    fn resolve_points_at_the_venv_even_when_it_is_missing() {
+        // No silent fallback to a system python3 without the packages.
         let c = EngineConfig::resolve(Some("/nonexistent-root".into()), None);
-        assert_eq!(c.program, PathBuf::from("python3"));
+        assert_eq!(c.program, PathBuf::from("/nonexistent-root/.venv/bin/python"));
     }
 
     #[test]
     fn resolve_defaults_to_repository_venv() {
         let c = EngineConfig::resolve(None, None);
         assert!(c.workdir.join("methods").is_dir(), "{:?}", c.workdir);
-        assert!(c.program.ends_with(".venv/bin/python") || c.program == Path::new("python3"));
+        assert!(c.program.ends_with(".venv/bin/python"));
     }
 
     #[test]

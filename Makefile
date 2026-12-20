@@ -24,10 +24,9 @@ dmg: node_modules
 	npm run tauri build -- --bundles dmg
 	@echo "Built (ad-hoc signed app inside): $$(ls $(DMG_DIR)/*.dmg)"
 
+# Python >= 3.10 venv in .venv with methods/requirements.txt (the app asks for this too).
 setup-py:
-	python3 -m venv .venv
-	.venv/bin/pip install --upgrade pip
-	.venv/bin/pip install -r methods/requirements.txt
+	bash scripts/setup_python.sh
 
 test-py:
 	.venv/bin/python -m pytest tests/ --cov=methods --cov=tools --cov-report=term-missing

@@ -68,5 +68,17 @@
   "resolutionHint": "Higher catches smaller defects but takes longer to train, infer and display. The min defect area is converted to keep the same physical size",
   "analysisSize": "Analysis size: {w}×{h} px",
   "listSeparator": ", ",
+  "setupTitle": "The Python environment needs to be set up",
+  "setupNoPython": "The Python for the analysis engine ({python}) was not found.",
+  "setupTooOld": "Found Python {version}, but {min} or newer is required.",
+  "setupMissing": "Required packages are not installed: {packages}",
+  "setupCheckFailed": "Could not check the Python environment.",
+  "setupHowTo": "Run the following command in Terminal. It creates a Python virtual environment (.venv) and installs the required packages (this can take a few minutes). Then press \"Check again\".",
+  "setupCopy": "Copy",
+  "setupCopied": "Copied",
+  "setupRecheck": "Check again",
+  "setupChecking": "Checking…",
+  "setupStillNotReady": "Still not ready. Check the script's output for errors.",
+  "setupDetail": "Error output",
   "na": "—"
 }

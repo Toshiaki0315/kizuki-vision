@@ -5,6 +5,7 @@ import type { DatasetInfo, Engine, MethodInfo } from "../lib/engine";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
 import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution } from "../lib/resolution";
 import { ResultStore } from "../lib/results";
+import { describeSetup, type EnvStatus } from "../lib/setup";
 import { Session } from "../lib/session";
 import { fmt, h, pct } from "./dom";
 import { decodePng, drawDetected, drawHeatmap, drawInput, VIEW_SIZE } from "./draw";
@@ -55,6 +56,8 @@ export class App {
   private compareProgress: string | null = null;
   private compareErrors: string[] = [];
   private compareToken = 0;
+  /** Set while the Python environment is not ready: the setup screen is shown instead. */
+  private setup: { status: EnvStatus; checking: boolean; retried: boolean } | null = null;
   /** Analyses the backend runs at once (engine processes). */
   private workers = 1;
   private compareSort: { key: SortKey; dir: SortDir } = { key: "imageAuroc", dir: "desc" };
@@ -77,6 +80,13 @@ export class App {
   }
 
   async start(): Promise<void> {
+    const status = await this.engine.environment();
+    if (!status.ready) {
+      this.setup = { status, checking: false, retried: false };
+      this.renderSetup();
+      return;
+    }
+    this.setup = null;
     this.renderShell();
     try {
       this.root = await this.engine.projectRoot();
@@ -349,7 +359,61 @@ export class App {
     this.lang = this.lang === "ja" ? "en" : "ja";
     localStorage.setItem("kizuki.lang", this.lang);
     document.documentElement.lang = this.lang;
-    this.renderShell();
+    if (this.setup) this.renderSetup();
+    else this.renderShell();
+  }
+
+  /** Python is missing or incomplete: show the script to run and a re-check button. */
+  private renderSetup(): void {
+    const setup = this.setup!;
+    const d = describeSetup(setup.status);
+    const copy = h("button", { class: "small" }, this.t("setupCopy"));
+    copy.addEventListener("click", () => {
+      void navigator.clipboard.writeText(d.command).then(() => (copy.textContent = this.t("setupCopied")));
+    });
+    const recheck = h(
+      "button",
+      { class: "action", disabled: setup.checking, onclick: () => void this.recheckSetup() },
+      setup.checking ? this.t("setupChecking") : this.t("setupRecheck"),
+    );
+    this.host.replaceChildren(
+      h(
+        "header",
+        { class: "app-header" },
+        h("h1", {}, this.t("appTitle"), h("span", { class: "subtitle" }, ` | ${this.t("appSubtitle")}`)),
+        h("button", { class: "lang", onclick: () => this.toggleLang() }, this.t("language")),
+      ),
+      h(
+        "main",
+        { class: "setup" },
+        h(
+          "section",
+          { class: "panel setup-card" },
+          h("h2", {}, this.t("setupTitle")),
+          h("p", { class: "setup-reason" }, this.t(d.reason.key, d.reason.vars)),
+          h("p", {}, this.t("setupHowTo")),
+          h("div", { class: "setup-command" }, h("code", {}, d.command), copy),
+          d.detail
+            ? h("details", {}, h("summary", {}, this.t("setupDetail")), h("pre", { class: "setup-detail" }, d.detail))
+            : null,
+          setup.retried && !setup.checking ? h("p", { class: "notice" }, this.t("setupStillNotReady")) : null,
+          h("div", { class: "setup-actions" }, recheck),
+        ),
+      ),
+    );
+  }
+
+  private async recheckSetup(): Promise<void> {
+    if (!this.setup) return;
+    this.setup = { ...this.setup, checking: true };
+    this.renderSetup();
+    const status = await this.engine.environment();
+    if (status.ready) {
+      await this.start();
+      return;
+    }
+    this.setup = { status, checking: false, retried: true };
+    this.renderSetup();
   }
 
   private renderDatasetInfo() {

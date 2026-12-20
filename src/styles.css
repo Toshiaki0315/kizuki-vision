@@ -110,3 +110,43 @@ h4.cons { color: var(--ng); }
 button.small { background: none; border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
 button.small:hover { border-color: var(--accent); }
 .notice { color: var(--warn); font-size: 12px; margin: 4px 0; word-break: break-all; }
+
+/* --- first-run setup (Python environment missing) --- */
+.setup {
+  display: flex;
+  justify-content: center;
+  padding: 48px 16px;
+}
+.setup-card {
+  max-width: 760px;
+  width: 100%;
+  line-height: 1.7;
+}
+.setup-reason {
+  font-weight: 600;
+}
+.setup-command {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+}
+.setup-command code {
+  flex: 1;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.35);
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 13px;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.setup-detail {
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.setup-actions {
+  margin-top: 16px;
+}

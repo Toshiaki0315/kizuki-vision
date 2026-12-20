@@ -68,5 +68,17 @@
   "resolutionHint": "大きいほど小さな欠陥を捉えやすくなりますが、学習・推論と表示に時間がかかります。最小欠陥面積は同じ実寸になるよう自動で換算します",
   "analysisSize": "解析サイズ: {w}×{h} px",
   "listSeparator": "、",
+  "setupTitle": "Python の実行環境の準備が必要です",
+  "setupNoPython": "解析エンジン用の Python ({python}) が見つかりません。",
+  "setupTooOld": "Python {version} が見つかりましたが、{min} 以上が必要です。",
+  "setupMissing": "必要なパッケージがインストールされていません: {packages}",
+  "setupCheckFailed": "Python の実行環境を確認できませんでした。",
+  "setupHowTo": "ターミナルで次のコマンドを実行してください。Python の仮想環境 (.venv) を作り、必要なパッケージをインストールします (数分かかることがあります)。終わったら「もう一度確認」を押してください。",
+  "setupCopy": "コピー",
+  "setupCopied": "コピーしました",
+  "setupRecheck": "もう一度確認",
+  "setupChecking": "確認中…",
+  "setupStillNotReady": "まだ準備ができていません。スクリプトの出力にエラーが無いか確認してください。",
+  "setupDetail": "エラーの内容",
   "na": "—"
 }

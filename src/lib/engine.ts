@@ -1,4 +1,5 @@
 /** Typed client for the Python engine, reached through the Rust `engine_request` command. */
+import type { EnvStatus } from "./setup";
 
 export type Localized<T = string> = { ja?: T; en?: T };
 
@@ -104,6 +105,18 @@ export function createEngine(invoke: InvokeFn) {
   const request = <T>(payload: Record<string, unknown>) => invoke("engine_request", { payload }) as Promise<T>;
   return {
     projectRoot: () => invoke("project_root", undefined) as Promise<string>,
+    /** Is Python ready for the engine? A failing check is reported, not thrown. */
+    environment: (): Promise<EnvStatus> =>
+      (invoke("environment_check", undefined) as Promise<EnvStatus>).catch((e) => ({
+        ready: false,
+        problem: "check_failed",
+        python: "",
+        python_version: null,
+        min_python: null,
+        missing: [],
+        detail: String(e),
+        setup_command: "make setup-py",
+      })),
     /** How many analyses the backend runs at once (1 if it cannot tell). */
     workers: async (): Promise<number> => {
       const n = await invoke("engine_workers", undefined).catch(() => 1);

@@ -44,6 +44,22 @@ describe("openFolder", () => {
   });
 });
 
+describe("environment check", () => {
+  it("asks the backend whether Python is ready", async () => {
+    const status = { ready: true, problem: null };
+    const invoke = vi.fn().mockResolvedValue(status);
+    await expect(createEngine(invoke).environment()).resolves.toEqual(status);
+    expect(invoke).toHaveBeenCalledWith("environment_check", undefined);
+  });
+
+  it("reports a failed check instead of throwing", async () => {
+    const s = await createEngine(vi.fn().mockRejectedValue("no such command")).environment();
+    expect(s.ready).toBe(false);
+    expect(s.problem).toBe("check_failed");
+    expect(s.detail).toContain("no such command");
+  });
+});
+
 describe("engine workers", () => {
   it("asks the backend how many analyses can run at once", async () => {
     const invoke = vi.fn().mockResolvedValue(3);

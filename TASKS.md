@@ -8,7 +8,7 @@
 - [x] `pyproject.toml` + `tests/test_methods.py`
 
 ## Phase 1: Python エンジン検証
-- [x] `make setup-py && make test-py` の全通過確認 (310 tests, coverage 99%)
+- [x] `make setup-py && make test-py` の全通過確認 (324 tests, coverage 99%)
 - [x] 自動閾値キャリブレーション (`VisualAnomalyDetectorBase.calibrate`) を CLI に接続
 - [ ] PyTorch / MPS 対応の PaDiM / PatchCore 本格実装 (TDD)
 - [x] 複数手法一括比較 CLI (`methods/compare.py`, `ok_`/`ng_` ファイル名で正解率算出)
@@ -35,6 +35,7 @@
 - [x] 閾値・最小欠陥面積スライダーの即時反映 (判定ロジックを TS に移植し、Python と同じ結果になることを `src/lib/__fixtures__/parity.json` で検証。最小欠陥面積を変えると自動閾値も学習外の正常マップから再計算)
 - [x] 手法解説パネル (ja / en 切替、選択は保存)
 - [x] データセット全体の正解率・検出率・誤検出率・平均 IoU を現在の設定で表示
+- [x] Python 環境が無い・足りないときは、アプリが起動時に検出してセットアップ用スクリプト `scripts/setup_python.sh` の実行を案内する (理由・コマンドのコピー・「もう一度確認」)。システムの `python3` への暗黙の切り替えは廃止
 - [ ] 配布用 `.app` / `.dmg` は Python 環境を同梱していない (ビルドしたリポジトリの `.venv` を使う)。他の Mac で動かすには Python ランタイムの同梱 (例: PyInstaller でサイドカー化) が必要
 - [x] 手法比較パネル: 全手法を一括解析し、各手法の自動閾値 (現在の最小欠陥面積) での AUROC・正解率・検出率・誤検出率・IoU・閾値・学習/推論時間を表示。列ヘッダーで並べ替え、行クリックで手法を切替。解析結果は TS 側でキャッシュ (`src/lib/results.ts`)
 - [x] 比較表と評価パネルに画素 AUROC を追加。閾値に依らないのでエンジンが解析時に `make compare` と同じ関数 (`compare.pixel_auroc`) で計算して返す (正解マスクの無いデータセットは「—」)。`compare.auroc` は sklearn と同値のまま、正常側だけをソートして二分探索する方式に変更 (`ネジ検査` 128 の約245万画素で 0.18秒)
