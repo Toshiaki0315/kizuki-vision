@@ -3,17 +3,22 @@
  * methods find odd, or a test image whose label most of them contradict, is
  * worth a look more than what one method says.
  */
-import { upperFence } from "./inspection";
+import { quantile, upperFence } from "./inspection";
 
 /** AUROC from which a method counts as telling defects apart well. */
 export const TRUSTED_AUROC = 0.9;
+/** How far below the best image AUROC a masked method may be and still count. */
+export const IMAGE_AUROC_GAP = 0.15;
 
 /**
  * Methods whose verdicts to combine: those with AUROC >= 0.9, or the best three
  * when fewer than two reach it; every method when nothing is labelled. Pixel
  * AUROC (against the ground-truth masks) is used where there is one: a wrong
  * image label hardly moves it, while it costs the very methods that judge that
- * image right their image AUROC.
+ * image right their image AUROC. But pixel AUROC comes easily on images that are
+ * mostly background (on `ネジ検査` eight methods reach 0.9, some no better than
+ * chance per image), so of those only the ones within 0.15 of the best image
+ * AUROC stay (at least two).
  */
 export function trustedMethods(
   rows: { method: string; imageAuroc: number | null; pixelAuroc?: number | null }[],
@@ -24,11 +29,21 @@ export function trustedMethods(
     .filter((r): r is { method: string; auroc: number } => r.auroc !== null);
   if (rated.length === 0) return rows.map((r) => r.method);
   const good = rated.filter((r) => r.auroc >= TRUSTED_AUROC);
-  if (good.length >= 2) return good.map((r) => r.method);
-  return [...rated]
-    .sort((a, b) => b.auroc - a.auroc || a.method.localeCompare(b.method))
-    .slice(0, fallback)
-    .map((r) => r.method);
+  const chosen =
+    good.length >= 2
+      ? good.map((r) => r.method)
+      : [...rated]
+          .sort((a, b) => b.auroc - a.auroc || a.method.localeCompare(b.method))
+          .slice(0, fallback)
+          .map((r) => r.method);
+  const image = new Map(rows.map((r) => [r.method, r.imageAuroc]));
+  const masked = chosen.filter((m) => rows.find((r) => r.method === m)?.pixelAuroc != null && image.get(m) != null);
+  if (masked.length < 2) return chosen;
+  const best = Math.max(...masked.map((m) => image.get(m)!));
+  const close = chosen.filter((m) => !masked.includes(m) || image.get(m)! >= best - IMAGE_AUROC_GAP - 1e-9);
+  if (close.filter((m) => masked.includes(m)).length >= 2) return close;
+  const topTwo = [...masked].sort((a, b) => image.get(b)! - image.get(a)! || a.localeCompare(b)).slice(0, 2);
+  return chosen.filter((m) => !masked.includes(m) || topTwo.includes(m));
 }
 
 export interface MethodTraining {
@@ -107,6 +122,11 @@ export interface MethodVerdicts {
   method: string;
   /** The method's threshold: a score at or above it is NG. */
   threshold: number;
+  /**
+   * A score at or below which an image looks like a typical normal part to the
+   * method: the 90th percentile of its held-out training scores (`typicalNormal`).
+   */
+  typicalNormal: number;
   images: { image: string; expected: "OK" | "NG" | null; score: number }[];
 }
 
@@ -115,11 +135,20 @@ export interface LabelVotes {
   /** Position among the test images. */
   index: number;
   expected: "OK" | "NG";
-  /** Methods whose verdict contradicts the label. */
+  /**
+   * Methods that contradict the label: judge an ok_ image NG, or find an ng_
+   * image no different from a typical normal part (a merely missed, faint
+   * defect scores above that and is not counted).
+   */
   against: string[];
   voters: number;
   /** At least two methods, more than half of them contradicting the label. */
   suspicious: boolean;
+}
+
+/** The 90th percentile of a method's held-out training scores: how high a typical normal part scores. */
+export function typicalNormal(trainingScores: number[]): number {
+  return trainingScores.length === 0 ? 0 : quantile(trainingScores, 0.9);
 }
 
 /** Labelled test images, the ones most methods judge against their label first. */
@@ -132,7 +161,7 @@ export function labelConsensus(methods: MethodVerdicts[]): LabelVotes[] {
     const against = methods
       .filter((m) => {
         const score = m.images[index].score;
-        return (score >= m.threshold) !== (im.expected === "NG");
+        return im.expected === "OK" ? score >= m.threshold : score <= m.typicalNormal;
       })
       .map((m) => m.method);
     rows.push({

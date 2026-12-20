@@ -27,3 +27,8 @@ export function fmt(value: number | null | undefined, digits = 3, suffix = ""): 
 export function pct(value: number | null): string {
   return value === null ? "—" : `${(value * 100).toFixed(1)}%`;
 }
+
+/** A 95% interval of a rate as "60–98%", "—" without one. */
+export function ciRange(ci: readonly [number, number] | null): string {
+  return ci === null ? "—" : `${Math.round(ci[0] * 100)}–${Math.round(ci[1] * 100)}%`;
+}

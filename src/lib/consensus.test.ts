@@ -32,6 +32,27 @@ describe("trustedMethods", () => {
     expect(trustedMethods(rows)).toEqual(["a", "c", "d"]);
   });
 
+  it("then drops the masked methods far behind the best at telling whole images apart", () => {
+    // Pixel AUROC comes easily on mostly-background images (screws): image AUROC decides among them.
+    const rows = [
+      { method: "cnn1", imageAuroc: 0.96, pixelAuroc: 0.97 },
+      { method: "cnn2", imageAuroc: 0.93, pixelAuroc: 0.98 },
+      { method: "pca", imageAuroc: 0.57, pixelAuroc: 0.94 },
+      { method: "gmm", imageAuroc: 0.56, pixelAuroc: 0.94 },
+      { method: "maha", imageAuroc: 0.82, pixelAuroc: 0.93 },
+    ];
+    expect(trustedMethods(rows)).toEqual(["cnn1", "cnn2", "maha"]); // within 0.15 of 0.96
+  });
+
+  it("keeps the best two at telling images apart when only one is close to the best", () => {
+    const rows = [
+      { method: "a", imageAuroc: 0.99, pixelAuroc: 0.95 },
+      { method: "b", imageAuroc: 0.7, pixelAuroc: 0.95 },
+      { method: "c", imageAuroc: 0.6, pixelAuroc: 0.95 },
+    ];
+    expect(trustedMethods(rows)).toEqual(["a", "b"]);
+  });
+
   it("uses every method when nothing is labelled", () => {
     expect(trustedMethods([{ method: "a", imageAuroc: null }, { method: "b", imageAuroc: null }])).toEqual(["a", "b"]);
   });
@@ -83,6 +104,7 @@ describe("labelConsensus", () => {
   const method = (name: string, threshold: number, scores: number[]) => ({
     method: name,
     threshold,
+    typicalNormal: 0.3,
     images: [img("ng_0", "NG", scores[0]), img("ok_0", "OK", scores[1]), img("ok_1", "OK", scores[2]), img("x", null, scores[3])],
   });
 
@@ -111,9 +133,14 @@ describe("labelConsensus", () => {
     expect(two(1)).toBe(false);
   });
 
-  it("counts a score at the threshold as NG, like the verdict", () => {
+  it("counts an ok_ image at the threshold as NG, like the verdict", () => {
     const votes = labelConsensus([method("a", 0.5, [0.5, 0.5, 0.1, 0])]);
     expect(votes.find((v) => v.image === "ok_0")?.against).toEqual(["a"]);
-    expect(votes.find((v) => v.image === "ng_0")?.against).toEqual([]);
+  });
+
+  it("doubts an ng_ image only where it looks like a typical normal, not where it is merely missed", () => {
+    // 0.4: below the threshold (missed) but above most normals: a faint defect, not a wrong label.
+    expect(labelConsensus([method("a", 0.5, [0.4, 0.1, 0.1, 0])])[0].against).toEqual([]);
+    expect(labelConsensus([method("a", 0.5, [0.3, 0.1, 0.1, 0])])[0].against).toEqual(["a"]);
   });
 });

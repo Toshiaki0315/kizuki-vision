@@ -57,6 +57,8 @@ const DATASET: DatasetInfo = {
   has_ground_truth: false,
   test: TEST.map(([name, expected]) => ({ name, expected })),
 };
+/** A second dataset with the same synthetic images. */
+const OTHER: DatasetInfo = { ...DATASET, name: "織物", path: "/p/samples/織物" };
 
 function fitFor(method: string, opts: AnalysisOptions): FitResult {
   const excluded = opts.exclude ?? [];
@@ -97,13 +99,13 @@ function fakeEngine() {
     projectRoot: vi.fn(async () => "/p"),
     workers: vi.fn(async () => 2),
     listMethods: vi.fn(async () => METHODS.map(methodInfo)),
-    listDatasets: vi.fn(async () => [DATASET]),
+    listDatasets: vi.fn(async () => [DATASET, OTHER]),
     openFolder: vi.fn(async () => [DATASET]),
     trainImages: vi.fn(async () => TRAIN.map((image) => ({ image, input_png: "" }))),
     analyzeAll,
     fit: vi.fn(async (method: string, _d: string, opts: AnalysisOptions) => fitFor(method, opts)),
-    exportCreate: vi.fn(),
-    exportWrite: vi.fn(),
+    exportCreate: vi.fn(async (dir: string, name: string) => `${dir}/${name}`),
+    exportWrite: vi.fn(async (_folder: string, files: { path: string }[]) => files.length),
     exportReveal: vi.fn(),
   };
   return engine;
@@ -141,11 +143,11 @@ function metrics(): Record<string, string> {
   return out;
 }
 
-async function startApp() {
+async function startApp(pickFolder: () => Promise<string | null> = async () => null) {
   const engine = fakeEngine();
   const host = document.createElement("div");
   document.body.replaceChildren(host);
-  await new App(host, engine as unknown as Engine).start();
+  await new App(host, engine as unknown as Engine, pickFolder).start();
   await settle();
   return engine;
 }
@@ -291,8 +293,10 @@ describe("App", () => {
     await click("ラベルの点検");
     expect(rows()).toEqual([]);
     await click("全手法で比較する");
-    // With ok_5.png in the training set every method misses ng_0..2: all three are suspicious.
-    expect(rows().slice(0, 3)).toEqual(["ng_0.png | NG | 要確認 3/3", "ng_1.png | NG | 要確認 3/3", "ng_2.png | NG | 要確認 3/3"]);
+    // With ok_5.png in the training set every method misses ng_0 and ng_1 too, but they still
+    // score well above a typical normal part: only ng_2.png, which looks like one, is in doubt.
+    expect(rows()[0]).toBe("ng_2.png | NG | 要確認 3/3");
+    expect(rows().filter((r) => r.includes("要確認"))).toHaveLength(1);
 
     // Without it, only the normal part labelled ng_ by mistake remains.
     await click("学習画像の点検");
@@ -316,5 +320,78 @@ describe("App", () => {
     await click("残りの手法も比較する");
     expect(engine.analyzeAll.mock.calls.map((c) => c[0])).toContain("pca_patch");
     expect(document.querySelector(".need-compare")).toBeNull();
+  });
+
+  it("shows the 95% range of the rates", async () => {
+    await startApp();
+    expect(metrics()["正解率"]).toMatch(/^40\.0% \(2\/5\)95% 区間 \d+–\d+%$/);
+    expect(metrics()["検出率 (Recall)"]).toContain("95% 区間 0–56%"); // 0 of 3
+  });
+
+  it("re-judges every image when the threshold slider moves, and goes back to auto", async () => {
+    await startApp();
+    const slider = document.querySelector<HTMLInputElement>('input[type="range"][max="1"]')!;
+    slider.value = "0.5";
+    slider.dispatchEvent(new Event("input"));
+    await settle();
+    expect(rows()[0]).toContain("NG"); // ng_0 (0.85) is found now
+    expect(metrics()["検出率 (Recall)"]).toMatch(/^66\.7%/);
+    await click("自動閾値に戻す");
+    expect(rows()[0]).toMatch(/\| OK \|/);
+  });
+
+  it("compares every method with intervals and shades the ones the test images cannot tell apart", async () => {
+    await startApp();
+    await click("全手法を解析");
+    const table = document.querySelector(".compare-table")!;
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(table.querySelector("tbody td .ci")?.textContent).toMatch(/^\d+–\d+%$/);
+    [...table.querySelectorAll("th")].find((th) => th.textContent?.startsWith("正解率"))!.click();
+    await settle();
+    // Same synthetic results for all three: none can be told apart from the top one.
+    expect(document.querySelectorAll(".compare-table tr.tie-best")).toHaveLength(3);
+    expect(document.querySelector(".tie-note")?.textContent).toContain("重なる 2 手法");
+  });
+
+  it("exports the tables, the checks among them, into a new folder", async () => {
+    const engine = await startApp(async () => "/out");
+    // Tables only: jsdom cannot encode the PNGs.
+    const withImages = [...document.querySelectorAll("label")].find((l) => l.textContent?.includes("画像も保存"))!;
+    withImages.querySelector("input")!.click();
+    await click("フォルダを選んで書き出す");
+    expect(engine.exportCreate).toHaveBeenCalledWith("/out", expect.stringMatching(/^基板配線_padim_lite_/));
+    const files = engine.exportWrite.mock.calls.flatMap((c) => c[1] as { path: string; text?: string }[]);
+    expect(files.map((f) => f.path)).toEqual(["images.csv", "comparison.csv", "settings.csv", "training_check.csv"]);
+    const training = files.find((f) => f.path === "training_check.csv")!.text!;
+    expect(training.split("\r\n")[1]).toMatch(/^"?ok_5\.png"?,0\.9,1,"?はい"?/);
+
+    // Once every method is compared, the label check comes along.
+    await click("全手法を解析");
+    engine.exportWrite.mockClear();
+    await click("フォルダを選んで書き出す");
+    const again = engine.exportWrite.mock.calls.flatMap((c) => c[1] as { path: string; text?: string }[]);
+    expect(again.map((f) => f.path)).toContain("label_check.csv");
+    expect(again.find((f) => f.path === "label_check.csv")!.text).toContain("ng_2.png");
+    expect(document.body.textContent).toContain("書き出しました");
+  });
+
+  it("keeps exclusions per dataset when switching", async () => {
+    const engine = await startApp();
+    await click("学習画像の点検");
+    await click("この画像を学習から外す");
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="データセット"]')!;
+    select.value = OTHER.path;
+    select.dispatchEvent(new Event("change"));
+    await settle();
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("padim_lite", OTHER.path, { size: 64, preprocess: "none", exclude: [] });
+    expect(document.querySelector(".exclusion-note")).toBeNull();
+    const calls = engine.analyzeAll.mock.calls.length;
+    const back = document.querySelector<HTMLSelectElement>('select[aria-label="データセット"]')!;
+    back.value = DATASET.path;
+    back.dispatchEvent(new Event("change"));
+    await settle();
+    // Back to the first dataset: its exclusion still applies, and that fit was kept.
+    expect(engine.analyzeAll.mock.calls.length).toBe(calls);
+    expect(document.querySelector(".exclusion-note")?.textContent).toContain("1 枚");
   });
 });

@@ -1,8 +1,12 @@
+import type { LabelVotes, TrainingVotes } from "./consensus";
+import type { TrainingRow } from "./inspection";
 import { describe, expect, it } from "vitest";
 import type { CompareRow } from "./compare";
 import type { AnalysisResult } from "./engine";
 import {
   comparisonTable,
+  labelCheckTable,
+  trainingCheckTable,
   csvCell,
   exportFolderName,
   imageFileName,
@@ -139,6 +143,7 @@ describe("comparisonTable", () => {
     meanIou: 0.33333,
     fitMs: 1234.567,
     inferMs: 2.345,
+    ci: { accuracy: [0.5958, 0.9821], recall: [0.7225, 1], fpr: null },
   };
 
   it("has a header and one row per method with its display name", () => {
@@ -149,14 +154,26 @@ describe("comparisonTable", () => {
       "colAuroc",
       "colPixelAuroc",
       "colAccuracy",
+      "exportAccuracyLow",
+      "exportAccuracyHigh",
       "colRecall",
+      "exportRecallLow",
+      "exportRecallHigh",
       "colFpr",
+      "exportFprLow",
+      "exportFprHigh",
       "colIou",
       "autoThreshold",
       "exportFitMs",
       "exportInferMs",
     ]);
-    expect(line).toEqual(["name:padim_lite", "padim_lite", 0.9876, null, 0.9, 1, 0.1, 0.3333, 0.1235, 1234.6, 2.35]);
+    expect(line).toEqual([
+      "name:padim_lite", "padim_lite", 0.9876, null,
+      0.9, 0.5958, 0.9821,
+      1, 0.7225, 1,
+      0.1, null, null,
+      0.3333, 0.1235, 1234.6, 2.35,
+    ]);
   });
 
   it("is only the header without rows", () => {
@@ -215,5 +232,54 @@ describe("settingsTable", () => {
     expect(table.find((r) => r[0] === "exportThresholdMode")?.[1]).toBe("exportManual");
     expect(table.find((r) => r[0] === "threshold")?.[1]).toBe(0.42);
     expect(table.find((r) => r[0] === "preprocess")?.[1]).toBe("preprocessNone");
+  });
+});
+
+describe("trainingCheckTable", () => {
+  const rows: TrainingRow[] = [
+    { index: 2, image: "ok_2.png", score: 0.91234, rank: 1, outlier: true, excluded: false },
+    { index: 0, image: "ok_0.png", score: 0.2, rank: 2, outlier: false, excluded: false },
+    { index: 0, image: "ok_9.png", score: 0.95, rank: null, outlier: false, excluded: true },
+  ];
+
+  it("lists the training images with this method's check", () => {
+    const table = trainingCheckTable(rows, null, String, tr);
+    expect(table[0]).toEqual([
+      "imageHeader",
+      "trainScoreHeader",
+      "trainRank",
+      "exportOutlier",
+      "exportExcludedCol",
+      "exportVotes",
+      "exportVoters",
+      "exportSuspicious",
+      "consensusFlaggedBy",
+    ]);
+    expect(table[1]).toEqual(["ok_2.png", 0.9123, 1, "yes", "no", null, null, null, ""]);
+    expect(table[3]).toEqual(["ok_9.png", 0.95, null, "no", "yes", null, null, null, ""]);
+  });
+
+  it("adds every method's tally when there is one", () => {
+    const votes: TrainingVotes[] = [
+      { image: "ok_2.png", flaggedBy: ["a", "b"], voters: 3, meanPercentile: 1, suspicious: true, excluded: false },
+      { image: "ok_0.png", flaggedBy: [], voters: 3, meanPercentile: 0, suspicious: false, excluded: false },
+    ];
+    const table = trainingCheckTable(rows, votes, (id) => `name:${id}`, tr);
+    expect(table[1].slice(5)).toEqual([2, 3, "yes", "name:a; name:b"]);
+    expect(table[2].slice(5)).toEqual([0, 3, "no", ""]);
+    expect(table[3].slice(5)).toEqual([null, null, null, ""]); // not in the tally
+  });
+});
+
+describe("labelCheckTable", () => {
+  it("lists the labelled test images with the methods that contradict them", () => {
+    const votes: LabelVotes[] = [
+      { image: "ng_2.png", index: 2, expected: "NG", against: ["a", "b"], voters: 2, suspicious: true },
+      { image: "ok_0.png", index: 3, expected: "OK", against: [], voters: 2, suspicious: false },
+    ];
+    const table = labelCheckTable(votes, (id) => `name:${id}`, tr);
+    expect(table[0]).toEqual(["imageHeader", "labelHeader", "exportAgainstCount", "exportVoters", "exportSuspicious", "labelAgainst"]);
+    expect(table[1]).toEqual(["ng_2.png", "NG", 2, 2, "yes", "name:a; name:b"]);
+    expect(table[2]).toEqual(["ok_0.png", "OK", 0, 2, "no", ""]);
   });
 });

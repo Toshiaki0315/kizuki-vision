@@ -1,9 +1,23 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
-import { CompareRowCache, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
+import {
+  CompareRowCache,
+  indistinguishableFromBest,
+  sortRows,
+  type CompareRow,
+  type SortDir,
+  type SortKey,
+} from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
 import { PREPROCESSING, type AnalysisOptions, type ExportFile, type FitResult, type TrainImage, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
 import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
-import { labelConsensus, trainingConsensus, trustedMethods, type LabelVotes, type TrainingVotes } from "../lib/consensus";
+import {
+  labelConsensus,
+  trainingConsensus,
+  trustedMethods,
+  typicalNormal,
+  type LabelVotes,
+  type TrainingVotes,
+} from "../lib/consensus";
 import { readExclusions, toggled, writeExclusions } from "../lib/exclusions";
 import { inspectTraining, upperFence, type TrainingRow } from "../lib/inspection";
 import { isCorrect, outcome, OUTCOME_KEYS } from "../lib/outcome";
@@ -13,9 +27,18 @@ import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution 
 import { ResultStore } from "../lib/results";
 import { describeSetup, type EnvStatus } from "../lib/setup";
 import { Session, SessionCache } from "../lib/session";
-import { fmt, h, pct } from "./dom";
+import { ciRange, fmt, h, pct } from "./dom";
 import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, exportImagePng, HIST_PAD, VIEW_SIZE } from "./draw";
-import { comparisonTable, exportFolderName, imageFileName, imageTable, settingsTable, toCsv } from "../lib/exporter";
+import {
+  comparisonTable,
+  exportFolderName,
+  imageFileName,
+  imageTable,
+  labelCheckTable,
+  settingsTable,
+  toCsv,
+  trainingCheckTable,
+} from "../lib/exporter";
 import { thresholdFromX } from "../lib/histogram";
 
 const DEFAULT_MIN_AREA = 20;
@@ -316,6 +339,7 @@ export class App {
           ),
         ),
       },
+      ...this.checkFiles(s, methodName, tr),
     ];
     try {
       progress(0);
@@ -822,6 +846,44 @@ export class App {
     return { analysed: sessions.length, trusted: sessions.filter((x) => trusted.has(x.result.fit.method)) };
   }
 
+  private trainingInputs(trusted: Session[]) {
+    return trusted
+      .filter((x) => x.result.fit.train_names !== null)
+      .map((x) => ({
+        method: x.result.fit.method,
+        names: x.result.fit.train_names!,
+        scores: x.calibrationScores(),
+        excludedNames: x.result.fit.excluded,
+        excludedScores: x.excludedScores(),
+      }));
+  }
+
+  private labelInputs(trusted: Session[]) {
+    return trusted.map((x) => ({
+      method: x.result.fit.method,
+      threshold: x.threshold,
+      typicalNormal: typicalNormal(x.calibrationScores()),
+      images: x.imageScores(),
+    }));
+  }
+
+  /** CSV files of the two checks for an export: what the check tabs show (all methods once compared). */
+  private checkFiles(s: Session, methodName: (id: string) => string, tr: (k: MessageKey) => string): ExportFile[] {
+    const files: ExportFile[] = [];
+    const { analysed, trusted } = this.consensusSessions();
+    const names = s.result.fit.train_names;
+    if (names) {
+      const rows = inspectTraining(names, s.calibrationScores(), { names: s.result.fit.excluded, scores: s.excludedScores() });
+      const votes = analysed >= 2 ? trainingConsensus(this.trainingInputs(trusted)) : null;
+      files.push({ path: "training_check.csv", text: toCsv(trainingCheckTable(rows, votes, methodName, tr)) });
+    }
+    if (analysed >= 2) {
+      const votes = labelConsensus(this.labelInputs(trusted));
+      if (votes.length > 0) files.push({ path: "label_check.csv", text: toCsv(labelCheckTable(votes, methodName, tr)) });
+    }
+    return files;
+  }
+
   /**
    * Asks to compare all methods (or shows its progress) when a check needs them:
    * before any result with `analysed` < 2, else as a note above a partial tally.
@@ -945,17 +1007,7 @@ export class App {
     const fence = upperFence(scores);
     let votes: TrainingVotes[] | null = null;
     if (consensus && consensus.analysed >= 2) {
-      votes = trainingConsensus(
-        consensus.trusted
-          .filter((x) => x.result.fit.train_names !== null)
-          .map((x) => ({
-            method: x.result.fit.method,
-            names: x.result.fit.train_names!,
-            scores: x.calibrationScores(),
-            excludedNames: x.result.fit.excluded,
-            excludedScores: x.excludedScores(),
-          })),
-      ).filter((v) => byName.has(v.image));
+      votes = trainingConsensus(this.trainingInputs(consensus.trusted)).filter((v) => byName.has(v.image));
     }
     const order = votes ? votes.map((v) => v.image) : rows.map((r) => r.image);
     const sel = order.includes(this.trainSel ?? "") ? this.trainSel! : order[0];
@@ -1188,9 +1240,9 @@ export class App {
     const { analysed, trusted } = this.consensusSessions();
     let votes: LabelVotes[] = [];
     if (analysed >= 2) {
-      votes = labelConsensus(
-        trusted.map((x) => ({ method: x.result.fit.method, threshold: x.threshold, images: x.imageScores() })),
-      ).filter((v) => v.index < all.length && all[v.index].image.image === v.image);
+      votes = labelConsensus(this.labelInputs(trusted)).filter(
+        (v) => v.index < all.length && all[v.index].image.image === v.image,
+      );
     }
     if (votes.length === 0) {
       this.refs.images.replaceChildren(analysed >= 2 ? h("li", { class: "muted" }, this.t("labelNone")) : this.needCompare(analysed));
@@ -1229,13 +1281,22 @@ export class App {
     ]);
   }
 
+  /** A rate with its 95% interval underneath, small. */
+  private withCi(value: string, ci: readonly [number, number] | null): Node {
+    if (ci === null) return document.createTextNode(value);
+    return h("span", {}, value, h("span", { class: "ci", title: this.t("ciHint") }, `${this.t("ciLabel")} ${ciRange(ci)}`));
+  }
+
   private renderSummary(s: Session) {
     const row = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
     const sum = s.summary();
     this.refs.summary.replaceChildren(
-      ...row(this.t("accuracy"), sum.accuracy === null ? this.t("na") : `${pct(sum.accuracy)} (${sum.correct}/${sum.labelled})`),
-      ...row(this.t("recall"), pct(sum.recall), "good"),
-      ...row(this.t("fpr"), pct(sum.fpr), "bad"),
+      ...row(
+        this.t("accuracy"),
+        this.withCi(sum.accuracy === null ? this.t("na") : `${pct(sum.accuracy)} (${sum.correct}/${sum.labelled})`, sum.accuracyCi),
+      ),
+      ...row(this.t("recall"), this.withCi(pct(sum.recall), sum.recallCi), "good"),
+      ...row(this.t("fpr"), this.withCi(pct(sum.fpr), sum.fprCi), "bad"),
       ...row(this.t("meanIou"), fmt(sum.meanIou)),
       ...row(this.t("pixelAuroc"), fmt(s.result.pixel_auroc ?? null)),
     );
@@ -1282,6 +1343,7 @@ export class App {
       this.renderCompare();
     };
     const arrow = (key: SortKey) => (this.compareSort.key === key ? (this.compareSort.dir === "asc" ? " ▲" : " ▼") : "");
+    const ties = indistinguishableFromBest(rows, this.compareSort.key);
     const table = h(
       "table",
       { class: "compare-table" },
@@ -1301,14 +1363,31 @@ export class App {
         ...rows.map((r) =>
           h(
             "tr",
-            { class: r.method === this.methodId ? "selected" : "", onclick: () => this.selectMethod(r.method) },
+            {
+              class: [r.method === this.methodId ? "selected" : "", ties.has(r.method) ? "tie-best" : ""].join(" ").trim(),
+              title: ties.has(r.method) ? this.t("compareTieHint") : "",
+              onclick: () => this.selectMethod(r.method),
+            },
             h("td", {}, name(r.method)),
-            ...cols.map(([, , cell]) => h("td", { class: "num" }, cell(r))),
+            ...cols.map(([key, , cell]) => {
+              const ci = key === "accuracy" || key === "recall" || key === "fpr" ? r.ci[key] : null;
+              return h("td", { class: "num" }, cell(r), ci ? h("span", { class: "ci" }, ciRange(ci)) : "");
+            }),
           ),
         ),
       ),
     );
-    this.refs.compare.replaceChildren(controls, h("div", { class: "table-wrap" }, table));
+    // The top method is among `ties` itself: the others are what the test images cannot tell apart from it.
+    const note =
+      ties.size === 0
+        ? h("p", { class: "hint tie-note" }, this.t("compareCiNote"))
+        : h(
+            "p",
+            { class: "hint tie-note" },
+            h("span", { class: "tie-swatch" }),
+            ties.size > 1 ? this.t("compareTieNote", { n: ties.size - 1 }) : this.t("compareTieNone"),
+          );
+    this.refs.compare.replaceChildren(controls, h("div", { class: "table-wrap" }, table), note);
   }
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import parity from "./__fixtures__/parity.json";
-import { auroc, compareRow, CompareRowCache, sortRows, type CompareRow } from "./compare";
+import { auroc, compareRow, CompareRowCache, indistinguishableFromBest, sortRows, type CompareRow } from "./compare";
+import { wilson } from "./summary";
 import type { AnalysisResult } from "./engine";
 
 describe("auroc (parity with methods/compare.py)", () => {
@@ -56,6 +57,7 @@ describe("compareRow", () => {
       meanIou: 1,
       fitMs: 40,
       inferMs: 4,
+      ci: { accuracy: wilson(2, 3), recall: wilson(1, 1), fpr: wilson(1, 2) },
     });
   });
 
@@ -87,6 +89,7 @@ describe("sortRows", () => {
     meanIou: null,
     fitMs: 1,
     inferMs: 1,
+    ci: { accuracy: null, recall: null, fpr: null },
   });
   const rows = [row("a", 0.7, 0.1), row("b", null, 0.3), row("c", 0.9, null), row("d", 0.8, 0)];
 
@@ -128,5 +131,41 @@ describe("CompareRowCache", () => {
   it("uses compareRow by default", () => {
     const r = { fit: { method: "m", width: 1, height: 1, calibration_maps: [], fit_ms: 1 }, images: [] } as unknown as AnalysisResult;
     expect(new CompareRowCache().get(r, 1)).toEqual(compareRow(r, 1));
+  });
+});
+
+describe("indistinguishableFromBest", () => {
+  const row = (method: string, correct: number, n: number): CompareRow => ({
+    method,
+    autoThreshold: 0.5,
+    imageAuroc: null,
+    pixelAuroc: null,
+    accuracy: correct / n,
+    recall: correct / n,
+    fpr: (n - correct) / n,
+    meanIou: null,
+    fitMs: 1,
+    inferMs: 1,
+    ci: { accuracy: wilson(correct, n), recall: wilson(correct, n), fpr: wilson(n - correct, n) },
+  });
+
+  it("names the methods whose interval overlaps the best one's", () => {
+    const rows = [row("best", 10, 10), row("close", 8, 10), row("far", 2, 10)];
+    expect(indistinguishableFromBest(rows, "accuracy")).toEqual(new Set(["best", "close"]));
+    // For the false-positive rate the lowest is best.
+    expect(indistinguishableFromBest(rows, "fpr")).toEqual(new Set(["best", "close"]));
+  });
+
+  it("separates more with more images", () => {
+    const rows = [row("best", 100, 100), row("close", 80, 100)];
+    expect(indistinguishableFromBest(rows, "accuracy")).toEqual(new Set(["best"]));
+  });
+
+  it("is empty for other columns, a single row or no rates", () => {
+    const rows = [row("a", 10, 10), row("b", 9, 10)];
+    expect(indistinguishableFromBest(rows, "imageAuroc").size).toBe(0);
+    expect(indistinguishableFromBest([rows[0]], "accuracy").size).toBe(0);
+    const none = { ...rows[0], accuracy: null, ci: { accuracy: null, recall: null, fpr: null } };
+    expect(indistinguishableFromBest([none, { ...none, method: "c" }], "accuracy").size).toBe(0);
   });
 });

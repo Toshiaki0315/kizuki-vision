@@ -190,3 +190,7 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 0
 .need-compare .action { margin-top: 4px; }
 .list-tabs { flex-wrap: wrap; }
 .need-compare.partial { padding: 2px 4px 6px; font-size: 11px; }
+.ci { display: block; font-size: 10px; color: var(--muted); font-weight: normal; white-space: nowrap; }
+.compare-table tr.tie-best td { background: rgba(88, 166, 255, 0.08); }
+.tie-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: rgba(88, 166, 255, 0.3); margin-right: 4px; vertical-align: -1px; }
+.tie-note { font-size: 11px; color: var(--muted); margin: 6px 0 0; }

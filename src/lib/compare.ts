@@ -1,6 +1,7 @@
 /** Method comparison: every method scored on one dataset with its own auto threshold. */
 import type { AnalysisResult } from "./engine";
 import { Session } from "./session";
+import { overlaps, type Interval } from "./summary";
 
 export interface CompareRow {
   method: string;
@@ -16,9 +17,12 @@ export interface CompareRow {
   fitMs: number;
   /** Mean inference time per image. */
   inferMs: number;
+  /** 95% intervals of the rates (see `wilson`). */
+  ci: { accuracy: Interval | null; recall: Interval | null; fpr: Interval | null };
 }
 
-export type SortKey = Exclude<keyof CompareRow, "method">;
+export type SortKey = Exclude<keyof CompareRow, "method" | "ci">;
+type RateKey = keyof CompareRow["ci"];
 export type SortDir = "asc" | "desc";
 
 /** Area under the ROC curve with ties counted half, rounded to 4 decimals; null with one class only. */
@@ -51,7 +55,23 @@ export function compareRow(result: AnalysisResult, minArea: number, allowedFpr =
     meanIou: summary.meanIou,
     fitMs: result.fit.fit_ms,
     inferMs: n === 0 ? 0 : result.images.reduce((s, im) => s + im.inference_ms, 0) / n,
+    ci: { accuracy: summary.accuracyCi, recall: summary.recallCi, fpr: summary.fprCi },
   };
+}
+
+/**
+ * For a rate column (accuracy, recall, false-positive rate): the methods whose
+ * 95% interval overlaps the best method's, i.e. that the test images cannot tell
+ * apart from it. Empty for other columns or fewer than two rated methods.
+ */
+export function indistinguishableFromBest(rows: CompareRow[], key: SortKey): Set<string> {
+  if (key !== "accuracy" && key !== "recall" && key !== "fpr") return new Set();
+  const rated = rows.filter((r) => r[key] !== null && r.ci[key as RateKey] !== null);
+  if (rated.length < 2) return new Set();
+  const lowerIsBetter = key === "fpr";
+  const best = rated.reduce((a, b) => ((lowerIsBetter ? b[key]! < a[key]! : b[key]! > a[key]!) ? b : a));
+  const bestCi = best.ci[key as RateKey]!;
+  return new Set(rated.filter((r) => overlaps(r.ci[key as RateKey]!, bestCi)).map((r) => r.method));
 }
 
 /** Sorted copy; missing values always go last, ties by method id. */

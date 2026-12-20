@@ -1,4 +1,6 @@
 /** Result export: CSV tables of the current analysis, built without the DOM. */
+import type { LabelVotes, TrainingVotes } from "./consensus";
+import type { TrainingRow } from "./inspection";
 import type { CompareRow } from "./compare";
 import type { Preprocess } from "./engine";
 import type { MessageKey } from "./i18n";
@@ -93,8 +95,14 @@ export function comparisonTable(rows: CompareRow[], methodName: (id: string) => 
     "colAuroc",
     "colPixelAuroc",
     "colAccuracy",
+    "exportAccuracyLow",
+    "exportAccuracyHigh",
     "colRecall",
+    "exportRecallLow",
+    "exportRecallHigh",
     "colFpr",
+    "exportFprLow",
+    "exportFprHigh",
     "colIou",
     "autoThreshold",
     "exportFitMs",
@@ -108,8 +116,14 @@ export function comparisonTable(rows: CompareRow[], methodName: (id: string) => 
       round(r.imageAuroc),
       round(r.pixelAuroc),
       round(r.accuracy),
+      round(r.ci.accuracy?.[0] ?? null),
+      round(r.ci.accuracy?.[1] ?? null),
       round(r.recall),
+      round(r.ci.recall?.[0] ?? null),
+      round(r.ci.recall?.[1] ?? null),
       round(r.fpr),
+      round(r.ci.fpr?.[0] ?? null),
+      round(r.ci.fpr?.[1] ?? null),
       round(r.meanIou),
       round(r.autoThreshold),
       round(r.fitMs, 1),
@@ -148,4 +162,63 @@ export function settingsTable(s: ExportSettings, tr: Tr): Cell[][] {
     ["exportedAt", when],
   ];
   return [[tr("exportSetting"), tr("exportValue")], ...rows.map(([k, v]): Cell[] => [tr(k), v])];
+}
+
+const yesNo = (v: boolean, tr: Tr) => tr(v ? "yes" : "no");
+
+/**
+ * The training-image check: this method's held-out score, rank and outlier flag
+ * per training image, plus every method's tally when there is one.
+ */
+export function trainingCheckTable(
+  rows: TrainingRow[],
+  votes: TrainingVotes[] | null,
+  methodName: (id: string) => string,
+  tr: Tr,
+): Cell[][] {
+  const head: MessageKey[] = [
+    "imageHeader",
+    "trainScoreHeader",
+    "trainRank",
+    "exportOutlier",
+    "exportExcludedCol",
+    "exportVotes",
+    "exportVoters",
+    "exportSuspicious",
+    "consensusFlaggedBy",
+  ];
+  const byImage = new Map((votes ?? []).map((v) => [v.image, v]));
+  return [
+    head.map(tr),
+    ...rows.map((r): Cell[] => {
+      const v = byImage.get(r.image);
+      return [
+        r.image,
+        round(r.score),
+        r.rank,
+        yesNo(r.outlier, tr),
+        yesNo(r.excluded, tr),
+        v ? v.flaggedBy.length : null,
+        v ? v.voters : null,
+        v ? yesNo(v.suspicious, tr) : null,
+        v ? v.flaggedBy.map(methodName).join("; ") : "",
+      ];
+    }),
+  ];
+}
+
+/** The label check: each labelled test image and the methods that contradict its label. */
+export function labelCheckTable(votes: LabelVotes[], methodName: (id: string) => string, tr: Tr): Cell[][] {
+  const head: MessageKey[] = ["imageHeader", "labelHeader", "exportAgainstCount", "exportVoters", "exportSuspicious", "labelAgainst"];
+  return [
+    head.map(tr),
+    ...votes.map((v): Cell[] => [
+      v.image,
+      v.expected,
+      v.against.length,
+      v.voters,
+      yesNo(v.suspicious, tr),
+      v.against.map(methodName).join("; "),
+    ]),
+  ];
 }
