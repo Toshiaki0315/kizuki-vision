@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata, shrunk_pixel_std
+from methods.base import shrunk_pixel_std, soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class PadimLiteDetector(VisualAnomalyDetectorBase):
@@ -35,4 +35,4 @@ class PadimLiteDetector(VisualAnomalyDetectorBase):
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
         maha = np.sqrt(np.mean(((image - self.mean_) / self.std_) ** 2, axis=-1))
-        return np.clip(maha / float(self.params["scale"]), 0.0, 1.0)
+        return soft_clip(maha / float(self.params["scale"]))

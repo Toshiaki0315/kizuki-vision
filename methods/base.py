@@ -30,6 +30,26 @@ def shrunk_pixel_std(normal_images: np.ndarray, prior_weight: float, min_std: fl
     return np.maximum(np.sqrt(var), min_std)
 
 
+#: Below this a normalized score is left as it is; above it, it bends towards 1.
+SOFT_KNEE = 0.75
+
+
+def soft_clip(x: np.ndarray) -> np.ndarray:
+    """Map linear scores to [0, 1) without a hard cap at 1.
+
+    Negative values become 0 and values up to ``SOFT_KNEE`` stay unchanged.
+    Above the knee the curve bends smoothly (same value and slope at the knee)
+    towards 1 without reaching it: a linear 1 maps to 0.875, 10 to 0.993. A hard
+    ``clip(x, 0, 1)`` would give every strong anomaly the same score 1.0, so
+    images could no longer be ranked (image AUROC) and the auto threshold
+    could not sit between two of them. NaN stays NaN.
+    """
+    x = np.maximum(np.asarray(x, dtype=float), 0.0)
+    r = 1.0 - SOFT_KNEE
+    tail = 1.0 - r * r / (r + np.maximum(x - SOFT_KNEE, 0.0))
+    return np.where(x <= SOFT_KNEE, x, tail)
+
+
 @dataclass(frozen=True)
 class ScoreScale:
     """Maps raw anomaly values to [0, 1] using statistics of normal images.
@@ -37,6 +57,7 @@ class ScoreScale:
     The median of the normal raw values maps to 0 and their 99th percentile
     to ``1 / headroom`` (0.5 by default), so heatmaps and auto thresholds stay
     mid-range whatever the raw unit (distance, negative log-likelihood, ...).
+    Values far above the normals approach 1 through ``soft_clip``.
     """
 
     offset: float
@@ -56,7 +77,7 @@ class ScoreScale:
         return cls(offset, spread, float(headroom))
 
     def apply(self, raw: np.ndarray) -> np.ndarray:
-        return np.clip((np.asarray(raw, dtype=float) - self.offset) / (self.headroom * self.spread), 0.0, 1.0)
+        return soft_clip((np.asarray(raw, dtype=float) - self.offset) / (self.headroom * self.spread))
 
 
 def _label_regions(mask: np.ndarray, connectivity: int = 8) -> Tuple[np.ndarray, int, np.ndarray]:

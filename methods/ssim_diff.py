@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class SsimDiffDetector(VisualAnomalyDetectorBase):
@@ -28,5 +28,5 @@ class SsimDiffDetector(VisualAnomalyDetectorBase):
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
         diff = np.mean(np.abs(image - self.template_), axis=-1)
-        return np.clip(diff * float(self.params["scale"]), 0.0, 1.0)
+        return soft_clip(diff * float(self.params["scale"]))
 

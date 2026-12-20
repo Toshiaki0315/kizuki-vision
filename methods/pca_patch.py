@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class PcaPatchDetector(VisualAnomalyDetectorBase):
@@ -34,5 +34,5 @@ class PcaPatchDetector(VisualAnomalyDetectorBase):
         flat = image.reshape(1, -1)
         recon = self.pca_.inverse_transform(self.pca_.transform(flat)).reshape(self.shape_)
         err = np.mean(np.abs(image - recon), axis=-1)
-        return np.clip(err / float(self.params["scale"]), 0.0, 1.0)
+        return soft_clip(err / float(self.params["scale"]))
 

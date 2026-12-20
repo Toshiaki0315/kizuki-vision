@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class FftResidualDetector(VisualAnomalyDetectorBase):
@@ -33,5 +33,5 @@ class FftResidualDetector(VisualAnomalyDetectorBase):
     def score_map(self, image: np.ndarray) -> np.ndarray:
         diff_img = np.mean(np.abs(image - self.tpl_), axis=-1)
         spec_score = float(np.mean(np.abs(self._fft_mag(image) - self.spec_mean_)))
-        return np.clip(diff_img * float(self.params["scale"]) * (0.5 + spec_score), 0.0, 1.0)
+        return soft_clip(diff_img * float(self.params["scale"]) * (0.5 + spec_score))
 

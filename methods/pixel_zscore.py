@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata, shrunk_pixel_std
+from methods.base import shrunk_pixel_std, soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class PixelZscoreDetector(VisualAnomalyDetectorBase):
@@ -35,5 +35,5 @@ class PixelZscoreDetector(VisualAnomalyDetectorBase):
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
         z = np.mean(np.abs(image - self.mean_) / self.std_, axis=-1)
-        return np.clip(z / float(self.params["scale"]), 0.0, 1.0)
+        return soft_clip(z / float(self.params["scale"]))
 

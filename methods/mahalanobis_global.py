@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class MahalanobisGlobalDetector(VisualAnomalyDetectorBase):
@@ -32,5 +32,5 @@ class MahalanobisGlobalDetector(VisualAnomalyDetectorBase):
     def score_map(self, image: np.ndarray) -> np.ndarray:
         diff = image - self.mean_
         d = np.sqrt(np.maximum(0.0, np.einsum("ijc,cd,ijd->ij", diff, self.inv_cov_, diff)))
-        return np.clip(d / float(self.params["scale"]), 0.0, 1.0)
+        return soft_clip(d / float(self.params["scale"]))
 

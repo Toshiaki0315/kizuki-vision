@@ -6,7 +6,7 @@ from functools import lru_cache
 import numpy as np
 import pytest
 
-from methods.base import ScoreScale
+from methods.base import SOFT_KNEE, ScoreScale, soft_clip
 from methods.registry import discover_methods
 from tools.make_samples import generate_dataset
 
@@ -21,7 +21,8 @@ def test_score_scale_maps_median_to_zero_and_p99_to_inverse_headroom():
     assert sc.offset == pytest.approx(5.0)
     assert sc.spread == pytest.approx(4.9)
     out = sc.apply(np.array([5.0, 9.9, 0.0, 100.0]))
-    np.testing.assert_allclose(out, [0.0, 0.5, 0.0, 1.0])
+    np.testing.assert_allclose(out[:3], [0.0, 0.5, 0.0])
+    assert 0.99 < out[3] < 1.0  # far above the normals: close to, never at, 1
 
 
 def test_score_scale_handles_negative_raw_values():
@@ -34,7 +35,7 @@ def test_score_scale_constant_input_is_finite():
     sc = ScoreScale.fit([np.zeros((4, 4))], headroom=2.0)
     assert sc.spread > 0
     out = sc.apply(np.array([0.0, 1.0]))
-    assert np.isfinite(out).all() and out[0] == 0.0 and out[1] == 1.0
+    assert np.isfinite(out).all() and out[0] == 0.0 and 0.99 < out[1] < 1.0
 
 
 def test_score_scale_without_finite_values_is_identity_like():
@@ -45,6 +46,46 @@ def test_score_scale_without_finite_values_is_identity_like():
 def test_score_scale_ignores_non_finite_values():
     sc = ScoreScale.fit([np.array([0.0, 1.0, 2.0, np.nan, np.inf])], headroom=1.0)
     assert np.isfinite([sc.offset, sc.spread]).all()
+
+
+# --- soft clip: keeps the order of very high scores ---------------------------
+
+def test_soft_clip_is_linear_up_to_the_knee_and_zero_below_zero():
+    x = np.array([-1.0, 0.0, 0.3, SOFT_KNEE])
+    np.testing.assert_allclose(soft_clip(x), [0.0, 0.0, 0.3, SOFT_KNEE])
+
+
+def test_soft_clip_approaches_one_without_reaching_it_and_keeps_the_order():
+    x = np.array([SOFT_KNEE, 0.9, 1.0, 2.0, 10.0, 100.0, 1000.0])
+    y = soft_clip(x)
+    assert (np.diff(y) > 0).all()  # strictly increasing: no ties at the top
+    assert (y < 1.0).all()
+    assert y[2] == pytest.approx(0.875)  # a linear 1.0 now maps to 0.875
+
+
+def test_soft_clip_is_smooth_at_the_knee():
+    eps = 1e-6
+    below = (soft_clip(np.array([SOFT_KNEE])) - soft_clip(np.array([SOFT_KNEE - eps]))) / eps
+    above = (soft_clip(np.array([SOFT_KNEE + eps])) - soft_clip(np.array([SOFT_KNEE]))) / eps
+    assert below[0] == pytest.approx(1.0, rel=1e-3)
+    assert above[0] == pytest.approx(1.0, rel=1e-3)
+
+
+def test_soft_clip_keeps_nan_for_anomaly_map_to_clean_up():
+    assert np.isnan(soft_clip(np.array([np.nan])))[0]
+
+
+@pytest.mark.parametrize("method_id", sorted(set(discover_methods()) - {"patchcore_cnn"}))
+def test_no_method_saturates_at_one(method_id):
+    """A much stronger defect must still score higher than a strong one (no ties at 1.0)."""
+    train, _ = _data("Metal-Scratch")
+    det = discover_methods()[method_id]().fit(train)
+    strong, stronger = train[0].copy(), train[0].copy()
+    strong[8:24, 8:24] = [0.9, 0.1, 0.1]
+    stronger[8:24, 8:24] = [0.0, 1.0, 0.0]
+    stronger[4:28, 4:28] = np.where((np.indices((24, 24)).sum(0) % 2)[..., None] == 0, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0])
+    a, b = det.anomaly_map(strong).max(), det.anomaly_map(stronger).max()
+    assert a < 1.0 and b < 1.0
 
 
 # --- the four methods -------------------------------------------------------

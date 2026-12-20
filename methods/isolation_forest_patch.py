@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class IsolationForestPatchDetector(VisualAnomalyDetectorBase):
@@ -35,5 +35,5 @@ class IsolationForestPatchDetector(VisualAnomalyDetectorBase):
     def score_map(self, image: np.ndarray) -> np.ndarray:
         h, w, _ = image.shape
         raw = -self.model_.score_samples(image.reshape(-1, 3)).reshape(h, w)
-        return np.clip((raw - 0.35) / 0.45, 0.0, 1.0)
+        return soft_clip((raw - 0.35) / 0.45)
 

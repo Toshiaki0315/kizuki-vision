@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
 class EdgeDiffDetector(VisualAnomalyDetectorBase):
@@ -32,5 +32,5 @@ class EdgeDiffDetector(VisualAnomalyDetectorBase):
         return self
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
-        return np.clip(np.abs(self._grad(image) - self.edge_mean_) * float(self.params["scale"]), 0.0, 1.0)
+        return soft_clip(np.abs(self._grad(image) - self.edge_mean_) * float(self.params["scale"]))
 
