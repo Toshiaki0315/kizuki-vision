@@ -40,28 +40,59 @@ export class ResultStore {
   }
 
   /**
-   * Analyze `methods` one after another (the engine is a single process anyway).
-   * `onProgress(done, total, nextMethod)` runs before each method and once at the end
-   * with an empty name; `isCancelled` is checked before each method.
+   * Analyze `methods`, keeping up to `concurrency` of them running (the backend runs
+   * that many engine processes). `onProgress(done, total, running)` runs whenever the
+   * set of running methods changes and once at the end with none running.
+   * `isCancelled` is checked before each start; running analyses are awaited.
+   * Results keep the order of `methods`.
    */
-  async analyzeMany(
+  analyzeMany(
     methods: string[],
     dataset: string,
     size: number,
-    onProgress: (done: number, total: number, method: string) => void = () => {},
+    onProgress: (done: number, total: number, running: string[]) => void = () => {},
     isCancelled: () => boolean = () => false,
+    concurrency = 1,
   ): Promise<BatchOutcome> {
-    const out: BatchOutcome = { results: [], errors: [], cancelled: false };
-    for (const [i, method] of methods.entries()) {
-      if (isCancelled()) return { ...out, cancelled: true };
-      onProgress(i, methods.length, method);
-      try {
-        out.results.push(await this.analyze(method, dataset, size));
-      } catch (e) {
-        out.errors.push({ method, error: String(e) });
-      }
-    }
-    onProgress(methods.length, methods.length, "");
-    return out;
+    const results: (AnalysisResult | undefined)[] = new Array(methods.length);
+    const errors: BatchOutcome["errors"] = [];
+    const running = new Set<number>();
+    let next = 0;
+    let done = 0;
+    let cancelled = false;
+    const report = () =>
+      onProgress(
+        done,
+        methods.length,
+        [...running].sort((a, b) => a - b).map((i) => methods[i]),
+      );
+
+    return new Promise((resolve) => {
+      const pump = () => {
+        while (!cancelled && running.size < Math.max(1, concurrency) && next < methods.length) {
+          if (isCancelled()) {
+            cancelled = true;
+            break;
+          }
+          const i = next++;
+          running.add(i);
+          this.analyze(methods[i], dataset, size)
+            .then(
+              (r) => void (results[i] = r),
+              (e) => void errors.push({ method: methods[i], error: String(e) }),
+            )
+            .finally(() => {
+              running.delete(i);
+              done++;
+              pump();
+            });
+        }
+        report();
+        if (running.size === 0) {
+          resolve({ results: results.filter((r): r is AnalysisResult => r !== undefined), errors, cancelled });
+        }
+      };
+      pump();
+    });
   }
 }

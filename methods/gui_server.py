@@ -38,10 +38,30 @@ MIN_SIZE, MAX_SIZE = 8, 512
 ENCODING = {"map": "u16le-base64", "mask": "u8-base64"}
 
 
+MAX_LOADED_DATASETS = 2  # decoded datasets kept in memory (one dataset at two sizes, say)
+
+Signature = Tuple[Tuple[str, str, int, int], ...]
+DetectorKey = Tuple[str, str, int, str, Signature]
+
+
+@dataclass
+class LoadedDataset:
+    """A dataset decoded once at one analysis shape and shared by every method."""
+    signature: Signature
+    width: int
+    height: int
+    aspect: float
+    train: np.ndarray
+    test: List[Tuple[str, np.ndarray]]
+    input_png: Dict[str, str]
+    gt_mask: Dict[str, str]
+
+
 @dataclass
 class EngineState:
-    detectors: Dict[Tuple[str, str, int, str], Any] = field(default_factory=dict)
-    fit_ms: Dict[Tuple[str, str, int, str], float] = field(default_factory=dict)
+    detectors: Dict[DetectorKey, Any] = field(default_factory=dict)
+    fit_ms: Dict[DetectorKey, float] = field(default_factory=dict)
+    images: Dict[Tuple[str, int], LoadedDataset] = field(default_factory=dict)
 
 
 class RequestError(ValueError):
@@ -135,30 +155,74 @@ def _params(req: Dict[str, Any]) -> Tuple[str, Path, int, str]:
     return method, _dataset_dir(str(req.get("dataset", ""))), size, calibration
 
 
-def _fit(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
+def _signature(root: Path) -> Signature:
+    """Name, mtime and size of every image, so edited datasets are reloaded."""
+    out = []
+    for sub in ("train", "test", "ground_truth"):
+        if not (root / sub).is_dir():
+            continue
+        for name in _image_names(root / sub):
+            st = (root / sub / name).stat()
+            out.append((sub, name, st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
+def _load(state: EngineState, root: Path, size: int) -> LoadedDataset:
+    key = (str(root.resolve()), size)
+    signature = _signature(root)
+    loaded = state.images.get(key)
+    if loaded is not None and loaded.signature == signature:
+        state.images[key] = state.images.pop(key)  # most recently used goes last
+        return loaded
+    aspect = _source_aspect(root)
+    width, height = analysis_shape(aspect, size)
+    train = load_folder(str(root / "train"), (width, height))
+    if not train:
+        raise RequestError(f"No training images in: {root / 'train'}")
+    test = load_folder(str(root / "test"), (width, height))
+    masks = load_masks(str(root / "ground_truth"), (width, height))
+    loaded = LoadedDataset(
+        signature=signature, width=width, height=height, aspect=aspect,
+        train=np.stack([im for _, im in train]),
+        test=test,
+        input_png={name: _png_base64(img) for name, img in test},
+        gt_mask={name: _mask_b64(m) for name, m in masks.items()},
+    )
+    state.images.pop(key, None)
+    state.images[key] = loaded
+    while len(state.images) > MAX_LOADED_DATASETS:
+        state.images.pop(next(iter(state.images)))
+    return loaded
+
+
+def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any], Any, LoadedDataset]:
     method, root, size, calibration = _params(req)
-    key = (method, str(root.resolve()), size, calibration)
+    data = _load(state, root, size)
+    key = (method, str(root.resolve()), size, calibration, data.signature)
     cached = key in state.detectors
-    width, height = _shape(root, size)
     if not cached:
-        train = load_folder(str(root / "train"), (width, height))
-        if not train:
-            raise RequestError(f"No training images in: {root / 'train'}")
+        for old in [k for k in state.detectors if k[:4] == key[:4]]:  # stale fits of edited files
+            state.detectors.pop(old)
+            state.fit_ms.pop(old, None)
         t0 = time.perf_counter()
-        det = discover_methods()[method]().fit_calibrate(np.stack([im for _, im in train]), strategy=calibration)
+        det = discover_methods()[method]().fit_calibrate(data.train, strategy=calibration)
         state.fit_ms[key] = round((time.perf_counter() - t0) * 1000.0, 2)
         state.detectors[key] = det
     det = state.detectors[key]
     return {
         "method": method,
-        "width": width,
-        "height": height,
+        "width": data.width,
+        "height": data.height,
         "auto_threshold": det.auto_threshold_,
         "calibration": det.calibration_,
         "calibration_maps": [_map_b64(m) for m in det.calibration_maps_],
         "fit_ms": state.fit_ms[key],
         "cached": cached,
-    }
+    }, det, data
+
+
+def _fit(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
+    return _fit_loaded(state, req)[0]
 
 
 def _source_aspect(root: Path) -> float:
@@ -171,31 +235,22 @@ def _source_aspect(root: Path) -> float:
     return 1.0
 
 
-def _shape(root: Path, size: int) -> Tuple[int, int]:
-    return analysis_shape(_source_aspect(root), size)
-
-
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
-    fit = _fit(state, req)
-    method, root, size, calibration = _params(req)
-    det = state.detectors[(method, str(root.resolve()), size, calibration)]
-    shape = (fit["width"], fit["height"])
-    masks = load_masks(str(root / "ground_truth"), shape)
+    fit, det, data = _fit_loaded(state, req)
     images = []
-    for name, img in load_folder(str(root / "test"), shape):
+    for name, img in data.test:
         t0 = time.perf_counter()
         amap = det.anomaly_map(img)
         infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        gt = masks.get(name)
         images.append({
             "image": name,
             "expected": expected_label(name),
-            "input_png": _png_base64(img),
+            "input_png": data.input_png[name],
             "anomaly_map": _map_b64(amap),
-            "gt_mask": None if gt is None else _mask_b64(gt),
+            "gt_mask": data.gt_mask.get(name),
             "inference_ms": infer_ms,
         })
-    return {"fit": fit, "images": images, "aspect": _source_aspect(root), "encoding": ENCODING}
+    return {"fit": fit, "images": images, "aspect": data.aspect, "encoding": ENCODING}
 
 
 COMMANDS = {

@@ -1,5 +1,5 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
-import { compareRow, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
+import { CompareRowCache, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
 import type { DatasetInfo, Engine, MethodInfo } from "../lib/engine";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
@@ -55,8 +55,10 @@ export class App {
   private compareProgress: string | null = null;
   private compareErrors: string[] = [];
   private compareToken = 0;
+  /** Analyses the backend runs at once (engine processes). */
+  private workers = 1;
   private compareSort: { key: SortKey; dir: SortDir } = { key: "imageAuroc", dir: "desc" };
-  private compareCache: { key: string; rows: CompareRow[] } | null = null;
+  private readonly rowCache = new CompareRowCache();
 
   constructor(
     private readonly host: HTMLElement,
@@ -79,7 +81,12 @@ export class App {
     try {
       this.root = await this.engine.projectRoot();
       const samples = `${this.root}/samples`;
-      const [methods, failed] = await Promise.all([this.engine.listMethods(), this.catalog.load(samples)]);
+      const [methods, failed, workers] = await Promise.all([
+        this.engine.listMethods(),
+        this.catalog.load(samples),
+        this.engine.workers(),
+      ]);
+      this.workers = workers;
       this.methods = methods;
       this.notices = failed.map((f) => this.t("folderOpenFailed", { path: f.path, error: f.error }));
       this.methodId = (this.methods.find((m) => m.id === PREFERRED_METHOD) ?? this.methods[0]).id;
@@ -107,7 +114,6 @@ export class App {
       this.session = new Session(result, this.minArea);
       this.imageIdx = Math.min(this.imageIdx, result.images.length - 1);
       this.loading = null;
-      this.compareCache = null;
       this.renderDatasetInfo();
       this.syncSliders();
       this.update();
@@ -134,13 +140,15 @@ export class App {
       missing,
       dataset,
       size,
-      (done, total, method) => {
+      (done, total, running) => {
         if (token !== this.compareToken) return;
-        this.compareProgress = method ? this.t("compareProgress", { done, total, method: name(method) }) : null;
-        this.compareCache = null;
+        this.compareProgress = running.length
+          ? this.t("compareProgress", { done, total, method: running.map(name).join(this.t("listSeparator")) })
+          : null;
         this.renderCompare();
       },
       () => token !== this.compareToken,
+      this.workers,
     );
     if (token !== this.compareToken) return;
     this.compareProgress = null;
@@ -152,20 +160,16 @@ export class App {
     this.compareToken++;
     this.compareProgress = null;
     this.compareErrors = [];
-    this.compareCache = null;
   }
 
   private compareRows(): CompareRow[] {
-    const key = `${this.dataset.path}|${this.size}|${this.minArea}`;
-    if (this.compareCache?.key !== key) {
-      const rows = this.methods.flatMap((m) => {
-        const r = this.store.get(m.id, this.dataset.path, this.size);
-        return r ? [compareRow(r, this.minArea)] : [];
-      });
-      this.compareCache = { key, rows };
-    }
-    return sortRows(this.compareCache.rows, this.compareSort.key, this.compareSort.dir);
+    const rows = this.methods.flatMap((m) => {
+      const r = this.store.get(m.id, this.dataset.path, this.size);
+      return r ? [this.rowCache.get(r, this.minArea)] : [];
+    });
+    return sortRows(rows, this.compareSort.key, this.compareSort.dir);
   }
+
 
   private selectMethod(id: string) {
     if (id === this.methodId || this.loading !== null) return;

@@ -89,3 +89,67 @@ describe("iou", () => {
     expect(() => iou(new Uint8Array(2), new Uint8Array(3))).toThrow();
   });
 });
+
+describe("regionScore matches the threshold search it replaces", () => {
+  /** The original definition: highest map value whose thresholded mask has a region of >= minArea. */
+  function reference(m: ScoreMap, minArea: number, conn: 4 | 8): number {
+    const vals = [...new Set(Array.from(m.data))].sort((a, b) => b - a);
+    for (const t of vals) {
+      if (extractBBoxes(m, t, minArea, conn).length > 0) return t;
+    }
+    return 0;
+  }
+
+  function randomMap(seed: number, width: number, height: number, levels: number): ScoreMap {
+    let s = seed;
+    const rand = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648);
+    // Few distinct levels -> many ties; smooth blobs -> realistic regions.
+    const data = new Float32Array(width * height);
+    const cx = rand() * width;
+    const cy = rand() * height;
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const blob = Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * (2 + rand() * 6) ** 2));
+        data[y * width + x] = Math.round(Math.min(1, 0.6 * blob + 0.4 * rand()) * levels) / levels;
+      }
+    return { width, height, data };
+  }
+
+  it.each([4, 8] as const)("on random maps with ties (%i-connectivity)", (conn) => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const m = randomMap(seed, 3 + (seed % 17), 2 + (seed % 11), seed % 3 === 0 ? 4 : 50);
+      for (const minArea of [1, 2, 5, 13]) {
+        expect(regionScore(m, minArea, conn), `seed ${seed} minArea ${minArea}`).toBe(reference(m, minArea, conn));
+      }
+    }
+  });
+
+  it("gives the same answer for plain arrays, Float32Array and negative or NaN values", () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const m = randomMap(seed, 9, 7, 30);
+      const plain = { ...m, data: Array.from(m.data) };
+      const shifted = { ...m, data: Float32Array.from(m.data, (v, i) => (i % 5 === 0 ? -v : v)) };
+      const holes = { ...m, data: Float32Array.from(m.data, (v, i) => (i % 7 === 0 ? NaN : v)) };
+      for (const minArea of [1, 4]) {
+        expect(regionScore(plain, minArea)).toBe(regionScore(m, minArea));
+        expect(regionScore(shifted, minArea)).toBe(reference(shifted, minArea, 8));
+        expect(regionScore(holes, minArea)).toBe(reference(holes, minArea, 8));
+      }
+    }
+  });
+
+  it("returns 0 for an empty map and when no region is big enough", () => {
+    expect(regionScore({ width: 0, height: 0, data: [] }, 1)).toBe(0);
+    const diagonal = { width: 2, height: 2, data: [1, 0.2, 0.2, 1] };
+    expect(regionScore(diagonal, 2, 8)).toBe(1); // the corners touch diagonally
+    expect(regionScore(diagonal, 2, 4)).toBeCloseTo(0.2, 6);
+    expect(regionScore(diagonal, 5, 8)).toBe(0);
+  });
+
+  it("is fast enough to recompute the auto threshold from 100 maps at 128x96", () => {
+    const maps = Array.from({ length: 100 }, (_, i) => randomMap(i + 1, 128, 96, 65535));
+    const t0 = performance.now();
+    autoThreshold(maps, 80);
+    expect(performance.now() - t0).toBeLessThan(150);
+  });
+});

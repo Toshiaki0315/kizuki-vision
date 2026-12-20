@@ -65,5 +65,6 @@
   "resolution": "Analysis resolution (long side)",
   "resolutionHint": "Higher catches smaller defects but takes longer to train, infer and display. The min defect area is converted to keep the same physical size",
   "analysisSize": "Analysis size: {w}×{h} px",
+  "listSeparator": ", ",
   "na": "—"
 }

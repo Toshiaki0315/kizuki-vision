@@ -44,6 +44,20 @@ describe("openFolder", () => {
   });
 });
 
+describe("engine workers", () => {
+  it("asks the backend how many analyses can run at once", async () => {
+    const invoke = vi.fn().mockResolvedValue(3);
+    await expect(createEngine(invoke).workers()).resolves.toBe(3);
+    expect(invoke).toHaveBeenCalledWith("engine_workers", undefined);
+  });
+
+  it("falls back to one when the backend cannot tell", async () => {
+    await expect(createEngine(vi.fn().mockRejectedValue("no such command")).workers()).resolves.toBe(1);
+    await expect(createEngine(vi.fn().mockResolvedValue("x")).workers()).resolves.toBe(1);
+    await expect(createEngine(vi.fn().mockResolvedValue(0)).workers()).resolves.toBe(1);
+  });
+});
+
 describe("binary maps", () => {
   const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
 

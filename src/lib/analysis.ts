@@ -107,24 +107,101 @@ export function extractBBoxes(map: ScoreMap, threshold: number, minArea: number,
     .sort((a, b) => b.area - a.area || a.y - b.y || a.x - b.x);
 }
 
-/** Highest threshold at which a region of >= minArea pixels survives (0 if none can). */
+/**
+ * Highest threshold at which a region of >= minArea pixels survives (0 if none can).
+ *
+ * Same answer as trying every map value as a threshold, in one pass: pixels are
+ * switched on from the highest score down and merged with lit neighbours
+ * (union-find); the score of the pixel that first grows a region to `minArea`
+ * is the answer, because every higher threshold lit only smaller regions.
+ */
 export function regionScore(map: ScoreMap, minArea: number, conn: Connectivity = 8): number {
-  const vals = [...new Set(Array.from(map.data, (v) => (Number.isNaN(v) ? 0 : v)))].sort((a, b) => a - b);
-  if (vals.length === 0 || !anyRegion(map, vals[0], minArea, conn)) return 0;
-  let lo = 0;
-  let hi = vals.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (anyRegion(map, vals[mid], minArea, conn)) lo = mid;
-    else hi = mid - 1;
+  const { width, height, data } = map;
+  const n = width * height;
+  if (n === 0) return 0;
+  // Bucket the pixels by score (counting sort into BUCKETS bins, highest first) and
+  // sort a bucket only when the scan reaches it: usually a few top buckets suffice.
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const v = data[i];
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
   }
-  return vals[lo];
+  if (!(hi >= lo)) return 0; // only NaN
+  const scale = hi > lo ? BUCKETS / (hi - lo) : 0;
+  const bucketOf = (v: number) => BUCKETS - 1 - Math.min(BUCKETS - 1, Math.floor((v - lo) * scale));
+  const start = new Int32Array(BUCKETS + 1);
+  for (let i = 0; i < n; i++) if (!Number.isNaN(data[i])) start[bucketOf(data[i]) + 1]++;
+  for (let b = 0; b < BUCKETS; b++) start[b + 1] += start[b];
+  const order = new Uint32Array(start[BUCKETS]);
+  const fill = start.slice(0, BUCKETS);
+  for (let i = 0; i < n; i++) if (!Number.isNaN(data[i])) order[fill[bucketOf(data[i])]++] = i;
+
+  const parent = new Int32Array(n).fill(-1); // -1 = off
+  const size = new Int32Array(n);
+  const find = (p: number) => {
+    let r = p;
+    while (parent[r] !== r) r = parent[r];
+    while (parent[p] !== r) {
+      const next = parent[p];
+      parent[p] = r;
+      p = next;
+    }
+    return r;
+  };
+  const offsets = conn === 8 ? NEIGHBOURS_8 : NEIGHBOURS_4;
+  const need = Math.max(1, minArea);
+  for (let b = 0; b < BUCKETS; b++) {
+    if (start[b] === start[b + 1]) continue;
+    const bucket = order.subarray(start[b], start[b + 1]).sort((x, y) => data[y] - data[x]);
+    for (let k = 0; k < bucket.length; k++) {
+      const p = bucket[k];
+      parent[p] = p;
+      size[p] = 1;
+      let root = p;
+      const x = p % width;
+      const y = (p - x) / width;
+      for (let o = 0; o < offsets.length; o += 2) {
+        const nx = x + offsets[o];
+        const ny = y + offsets[o + 1];
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const q = ny * width + nx;
+        if (parent[q] === -1) continue;
+        const other = find(q);
+        if (other === root) continue;
+        const big = size[root] >= size[other] ? root : other; // union by size
+        const small = big === root ? other : root;
+        parent[small] = big;
+        size[big] += size[small];
+        root = big;
+      }
+      if (size[root] >= need) return data[p];
+    }
+  }
+  return 0;
 }
+
+const BUCKETS = 1024;
+const NEIGHBOURS_8 = [-1, -1, 0, -1, 1, -1, -1, 0, 1, 0, -1, 1, 0, 1, 1, 1];
+const NEIGHBOURS_4 = [0, -1, -1, 0, 1, 0, 0, 1];
 
 /** Smallest threshold at which every normal map is OK, clipped to [0.05, 0.99]. */
 export function autoThreshold(normalMaps: ScoreMap[], minArea: number): number {
   if (normalMaps.length === 0) return 0.5;
-  const worst = Math.max(...normalMaps.map((m) => regionScore(m, minArea)));
+  // A map's region score never exceeds its highest pixel: search the maps with the
+  // highest peaks first and stop once no remaining peak can beat the worst so far.
+  const peaks = normalMaps.map((m) => {
+    let top = 0;
+    for (let i = 0; i < m.data.length; i++) if (m.data[i] > top) top = m.data[i];
+    return { m, top };
+  });
+  peaks.sort((a, b) => b.top - a.top);
+  let worst = 0;
+  for (const { m, top } of peaks) {
+    if (top <= worst) break;
+    worst = Math.max(worst, regionScore(m, minArea));
+  }
   return round6(Math.min(0.99, Math.max(0.05, worst + 1e-6)));
 }
 

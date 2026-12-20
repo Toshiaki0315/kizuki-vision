@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -233,3 +234,46 @@ def test_wide_ground_truth_masks_follow_the_analysis_shape(tmp_path):
     res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(root), size=16)["result"]
     mask = _mask(res["images"][0]["gt_mask"]).reshape(12, 16)
     assert mask[:, :8].all() and not mask[:, 8:].any()
+
+
+def _count_loads(monkeypatch):
+    calls = []
+    real = gs.load_folder
+
+    def counting(folder, size=64):
+        calls.append(Path(folder).name)
+        return real(folder, size)
+
+    monkeypatch.setattr(gs, "load_folder", counting)
+    return calls
+
+
+def test_images_are_loaded_once_per_dataset_and_size(dataset, monkeypatch):
+    calls = _count_loads(monkeypatch)
+    state = gs.EngineState()
+    for method in ("pixel_zscore", "padim_lite", "ssim_diff"):
+        assert _call(state, cmd="analyze_all", method=method, dataset=str(dataset), size=32)["ok"]
+    assert sorted(calls) == ["test", "train"]
+    _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=16)
+    assert sorted(calls) == ["test", "test", "train", "train"]
+
+
+def test_changed_files_are_reloaded_and_refitted(dataset, monkeypatch):
+    calls = _count_loads(monkeypatch)
+    state = gs.EngineState()
+    first = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    rng = np.random.default_rng(7)
+    Image.fromarray(rng.integers(0, 255, (32, 32, 3), dtype=np.uint8)).save(dataset / "test" / "ok_00.png")
+    second = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    assert sorted(calls) == ["test", "test", "train", "train"]
+    assert second["fit"]["cached"] is False
+    ok_first = next(i for i in first["images"] if i["image"] == "ok_00.png")
+    ok_second = next(i for i in second["images"] if i["image"] == "ok_00.png")
+    assert ok_first["input_png"] != ok_second["input_png"]
+
+
+def test_only_a_few_datasets_stay_loaded(dataset, monkeypatch):
+    state = gs.EngineState()
+    for size in (16, 24, 32, 40):
+        _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=size)
+    assert len(state.images) == gs.MAX_LOADED_DATASETS

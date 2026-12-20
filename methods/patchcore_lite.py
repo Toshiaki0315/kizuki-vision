@@ -5,6 +5,34 @@ import numpy as np
 from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata
 
 
+def nearest_other_distances(per_image, k: int = 8) -> np.ndarray:
+    """Distance from every patch to the nearest patch of a *different* image.
+
+    Same result as building one tree per held-out image, but with a single tree:
+    query the k nearest neighbours, keep the first one owned by another image,
+    and widen k only for the (rare) patches whose neighbours all share its image.
+    """
+    from scipy.spatial import cKDTree
+    if len(per_image) < 2:
+        raise ValueError("nearest_other_distances needs patches from at least two images")
+    bank = np.vstack(per_image)
+    owner = np.repeat(np.arange(len(per_image)), [len(v) for v in per_image])
+    tree = cKDTree(bank)
+    out = np.empty(len(bank))
+    todo = np.arange(len(bank))
+    k = max(1, int(k))
+    while len(todo):
+        kk = min(k + 1, len(bank))
+        dist, idx = tree.query(bank[todo], k=kk)
+        dist, idx = dist.reshape(len(todo), -1), idx.reshape(len(todo), -1)
+        other = owner[idx] != owner[todo][:, None]
+        hit = other.any(axis=1)
+        out[todo[hit]] = dist[hit, other[hit].argmax(axis=1)]
+        todo = todo[~hit]
+        k *= 4
+    return out
+
+
 class PatchcoreLiteDetector(VisualAnomalyDetectorBase):
     METADATA = VisualMethodMetadata(
         id="patchcore_lite",
@@ -37,10 +65,7 @@ class PatchcoreLiteDetector(VisualAnomalyDetectorBase):
         if len(per_image) > 1:
             # Reference = distance to the nearest patch of a *different* normal image
             # (in-sample distance to itself would always be 0).
-            ref = np.concatenate([
-                cKDTree(np.vstack(per_image[:i] + per_image[i + 1:])).query(vecs)[0]
-                for i, vecs in enumerate(per_image)
-            ])
+            ref = nearest_other_distances(per_image)
         elif len(self.bank_) > 1:
             ref = self.tree_.query(self.bank_, k=2)[0][:, 1]
         else:

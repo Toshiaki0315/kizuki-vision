@@ -100,6 +100,11 @@ export function createEngine(invoke: InvokeFn) {
   const request = <T>(payload: Record<string, unknown>) => invoke("engine_request", { payload }) as Promise<T>;
   return {
     projectRoot: () => invoke("project_root", undefined) as Promise<string>,
+    /** How many analyses the backend runs at once (1 if it cannot tell). */
+    workers: async (): Promise<number> => {
+      const n = await invoke("engine_workers", undefined).catch(() => 1);
+      return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1;
+    },
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
     openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),

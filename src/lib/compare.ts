@@ -63,3 +63,22 @@ export function sortRows(rows: CompareRow[], key: SortKey, dir: SortDir): Compar
     return a.method.localeCompare(b.method);
   });
 }
+
+/**
+ * Rows per analysis result and min area. ResultStore hands out one object per
+ * (method, dataset, resolution), so a finished analysis adds one row instead of
+ * recomputing the whole table.
+ */
+export class CompareRowCache {
+  private readonly rows = new WeakMap<AnalysisResult, Map<number, CompareRow>>();
+
+  constructor(private readonly compute: (result: AnalysisResult, minArea: number) => CompareRow = compareRow) {}
+
+  get(result: AnalysisResult, minArea: number): CompareRow {
+    let perArea = this.rows.get(result);
+    if (!perArea) this.rows.set(result, (perArea = new Map()));
+    let row = perArea.get(minArea);
+    if (!row) perArea.set(minArea, (row = this.compute(result, minArea)));
+    return row;
+  }
+}
