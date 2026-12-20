@@ -28,7 +28,7 @@ describe("inspectTraining", () => {
   it("ranks the training images by held-out score and flags the outliers", () => {
     const rows = inspectTraining(names, scores);
     expect(rows.map((r) => r.image)).toEqual(["c.png", "e.png", "b.png", "f.png", "d.png", "a.png"]);
-    expect(rows[0]).toEqual({ index: 2, image: "c.png", score: 0.95, rank: 1, outlier: true });
+    expect(rows[0]).toEqual({ index: 2, image: "c.png", score: 0.95, rank: 1, outlier: true, excluded: false });
     expect(rows.filter((r) => r.outlier).map((r) => r.image)).toEqual(["c.png"]);
   });
 
@@ -40,5 +40,13 @@ describe("inspectTraining", () => {
   it("keeps the training order among equal scores", () => {
     const rows = inspectTraining(["x", "y", "z"], [0.5, 0.5, 0.5]);
     expect(rows.map((r) => r.index)).toEqual([0, 1, 2]);
+  });
+
+  it("lists the left-out images after the others, without counting them in the fence", () => {
+    const rows = inspectTraining(names, scores, { names: ["x.png", "y.png"], scores: [0.1, 0.99] });
+    expect(rows.map((r) => r.image)).toEqual(["c.png", "e.png", "b.png", "f.png", "d.png", "a.png", "y.png", "x.png"]);
+    expect(rows[6]).toEqual({ index: 1, image: "y.png", score: 0.99, rank: null, outlier: false, excluded: true });
+    expect(rows[0].excluded).toBe(false);
+    expect(rows[0].outlier).toBe(true);
   });
 });

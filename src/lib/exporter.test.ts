@@ -85,6 +85,9 @@ const result: AnalysisResult = {
     auto_threshold: 0.5,
     calibration: {},
     calibration_maps: [flat(0.2)],
+    train_names: null,
+    excluded: [],
+    excluded_maps: [],
     fit_ms: 12,
     cached: false,
   },
@@ -190,6 +193,16 @@ describe("settingsTable", () => {
     expect(get("allowedFpr")).toBe(0.05);
     expect(get("minArea")).toBe(2);
     expect(get("exportedAt")).toBe("2026-12-20 09:08:07");
+    expect(get("exportExcluded")).toBe("");
+  });
+
+  it("names the training images left out of the fit", () => {
+    const r = { ...result, fit: { ...result.fit, excluded: ["ok_3.png", "ok_7.png"], excluded_maps: [] } };
+    const table = settingsTable(
+      { dataset: "d", datasetPath: "/d", method: "m", methodId: "m", size: 64, preprocess: "none", session: new Session(r, 2), exportedAt: new Date() },
+      tr,
+    );
+    expect(table.find((row) => row[0] === "exportExcluded")?.[1]).toBe("ok_3.png; ok_7.png");
   });
 
   it("says when the threshold was set by hand", () => {

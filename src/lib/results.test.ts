@@ -43,6 +43,17 @@ describe("ResultStore", () => {
     expect(store.get("a", "/d", o(64, "align"))).toBeDefined();
   });
 
+  it("keeps analyses with other excluded training images apart", async () => {
+    const e = engine();
+    const store = new ResultStore(e);
+    await store.analyze("a", "/d", o(64));
+    await store.analyze("a", "/d", { ...o(64), exclude: ["x.png"] });
+    await store.analyze("a", "/d", { ...o(64), exclude: [] });
+    expect(e.analyzeAll).toHaveBeenCalledTimes(2);
+    expect(store.get("a", "/d", { ...o(64), exclude: ["x.png"] })).toBeDefined();
+    expect(store.get("a", "/d", { ...o(64), exclude: ["y.png"] })).toBeUndefined();
+  });
+
   it("shares a request that is still running", async () => {
     const e = engine();
     const store = new ResultStore(e);

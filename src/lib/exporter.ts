@@ -144,6 +144,7 @@ export function settingsTable(s: ExportSettings, tr: Tr): Cell[][] {
     ["exportThresholdMode", tr(s.session.auto ? "exportAuto" : "exportManual")],
     ["allowedFpr", s.session.allowedFpr],
     ["minArea", s.session.minArea],
+    ["exportExcluded", s.session.result.fit.excluded.join("; ")],
     ["exportedAt", when],
   ];
   return [[tr("exportSetting"), tr("exportValue")], ...rows.map(([k, v]): Cell[] => [tr(k), v])];

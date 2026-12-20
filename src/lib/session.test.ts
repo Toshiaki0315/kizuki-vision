@@ -20,6 +20,9 @@ const result: AnalysisResult = {
     auto_threshold: 0.600001,
     calibration: { strategy: "loo", folds: 2, n_images: 2, min_area: 20 },
     calibration_maps: [flat(0.2), hot],
+    train_names: null,
+    excluded: [],
+    excluded_maps: [],
     fit_ms: 12,
     cached: false,
   },
@@ -137,5 +140,20 @@ describe("Session", () => {
 
   it("knows how many training images were scored", () => {
     expect(new Session(result, 1).trainingCount).toBe(2);
+  });
+
+  it("scores and judges the left-out training images apart from the fit's own", () => {
+    const left = flat(0.1);
+    [0, 1, 4, 5].forEach((i) => (left[i] = 0.9));
+    const r = { ...result, fit: { ...result.fit, excluded: ["bad.png"], excluded_maps: [left] } };
+    const s = new Session(r, 1);
+    expect(s.trainingCount).toBe(2);
+    expect(s.excludedScores()[0]).toBeCloseTo(0.9, 6); // maps are float32
+    s.setThreshold(0.5);
+    expect(s.judgeTraining(0, true).label).toBe("NG");
+    expect(s.judgeTraining(0, true).defectArea).toBe(4);
+    expect(s.trainingMap(0, true).data[0]).toBeCloseTo(0.9, 6);
+    s.setMinArea(5);
+    expect(s.excludedScores()[0]).toBeLessThan(0.5); // no region of 5 px
   });
 });

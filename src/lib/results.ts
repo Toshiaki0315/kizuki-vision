@@ -14,7 +14,8 @@ export class ResultStore {
   constructor(private readonly engine: Pick<Engine, "analyzeAll">) {}
 
   private key(method: string, dataset: string, opts: AnalysisOptions) {
-    return `${dataset}\u0000${method}\u0000${opts.size}\u0000${opts.preprocess}`;
+    const exclude = (opts.exclude ?? []).join("\u0001");
+    return `${dataset}\u0000${method}\u0000${opts.size}\u0000${opts.preprocess}\u0000${exclude}`;
   }
 
   get(method: string, dataset: string, opts: AnalysisOptions): AnalysisResult | undefined {

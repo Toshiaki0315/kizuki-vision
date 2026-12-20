@@ -107,6 +107,8 @@ export interface HistogramView {
   auto: number;
   /** Score of the selected image, marked under the axis. */
   selected: number | null;
+  /** Outlier line of the training-image check (orange, dashed). */
+  fence?: number | null;
 }
 
 /** Overlaid histograms of normal (green) and defective (red) image scores with the threshold line. */
@@ -155,6 +157,18 @@ export function drawHistogram(canvas: HTMLCanvasElement, view: HistogramView, bi
       ctx.fillRect(left + i * binW + 1 + (g * (binW - 2)) / 2, top + h - bh, (binW - 2) / 2, bh);
     });
   });
+
+  if (view.fence !== undefined && view.fence !== null) {
+    ctx.setLineDash([6, 3]);
+    ctx.strokeStyle = "#ffa657";
+    ctx.lineWidth = 1.5;
+    const fx = x(Math.min(1, Math.max(0, view.fence)));
+    ctx.beginPath();
+    ctx.moveTo(fx, top);
+    ctx.lineTo(fx, top + h);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }
 
   // Auto threshold (dotted) and current threshold (solid).
   ctx.setLineDash([3, 3]);

@@ -20,6 +20,8 @@ export interface ImageScore {
 export class Session {
   readonly result: AnalysisResult;
   private readonly normals: ScoreMap[];
+  /** Training images left out of the fit, scored by the fitted model. */
+  private readonly excluded: ScoreMap[];
   private readonly maps: ScoreMap[];
   private autoCache = new Map<string, number>();
   private scoreCache = new Map<number, number[]>();
@@ -39,6 +41,7 @@ export class Session {
       data: data instanceof Float32Array ? data : Float32Array.from(data),
     });
     this.normals = result.fit.calibration_maps.map(toMap);
+    this.excluded = (result.fit.excluded_maps ?? []).map(toMap);
     this.maps = result.images.map((im) => toMap(im.anomaly_map));
     this.minArea = clampArea(minArea);
     this.allowedFpr = allowedFpr;
@@ -61,14 +64,22 @@ export class Session {
     return this.normals.length;
   }
 
-  /** Verdict on training image `index`'s held-out map with the current threshold and min area. */
-  judgeTraining(index: number): Judgement {
-    return judge(this.normals[index], this.threshold, this.minArea);
+  /**
+   * Verdict on training image `index`'s held-out map with the current threshold
+   * and min area (`excluded`: the `index`-th image left out of the fit).
+   */
+  judgeTraining(index: number, excluded = false): Judgement {
+    return judge(this.trainingMap(index, excluded), this.threshold, this.minArea);
   }
 
-  /** Held-out map of training image `index`. */
-  trainingMap(index: number): ScoreMap {
-    return this.normals[index];
+  /** Held-out map of training image `index` (`excluded`: of the `index`-th left-out image). */
+  trainingMap(index: number, excluded = false): ScoreMap {
+    return (excluded ? this.excluded : this.normals)[index];
+  }
+
+  /** Region scores of the left-out training images for the current min area. */
+  excludedScores(): number[] {
+    return this.excluded.map((m) => regionScore(m, this.minArea));
   }
 
   /**

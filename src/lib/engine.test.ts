@@ -149,6 +149,38 @@ describe("binary maps", () => {
     expect(withPixel.pixel_auroc).toBe(0.91);
   });
 
+  it("sends the excluded training images and decodes their maps", async () => {
+    const wire = {
+      fit: {
+        method: "m",
+        width: 2,
+        height: 1,
+        calibration_maps: [b64([0, 0, 0, 0])],
+        train_names: ["ok_0.png"],
+        excluded: ["ok_1.png"],
+        excluded_maps: [b64([255, 255, 0, 0])],
+      },
+      images: [],
+      encoding: { map: "u16le-base64", mask: "u8-base64" },
+    };
+    const invoke = vi.fn().mockResolvedValue(wire);
+    const r = await createEngine(invoke).analyzeAll("m", "/d", { size: 64, preprocess: "none", exclude: ["ok_1.png"] });
+    expect(invoke.mock.calls[0][1].payload).toEqual({
+      cmd: "analyze_all", method: "m", dataset: "/d", size: 64, preprocess: "none", exclude: ["ok_1.png"],
+    });
+    expect(r.fit.train_names).toEqual(["ok_0.png"]);
+    expect(r.fit.excluded).toEqual(["ok_1.png"]);
+    expect(Array.from(r.fit.excluded_maps[0])).toEqual([1, 0]);
+  });
+
+  it("fills in the training names and exclusions an older engine leaves out", async () => {
+    const wire = { fit: { calibration_maps: [b64([0, 0])] }, images: [], encoding: { map: "u16le-base64", mask: "u8-base64" } };
+    const r = await createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
+    expect(r.fit.train_names).toBeNull();
+    expect(r.fit.excluded).toEqual([]);
+    expect(r.fit.excluded_maps).toEqual([]);
+  });
+
   it("rejects an unknown encoding", async () => {
     const wire = { fit: { calibration_maps: [] }, images: [], encoding: { map: "f64", mask: "u8-base64" } };
     await expect(createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" })).rejects.toThrow(/encoding/);

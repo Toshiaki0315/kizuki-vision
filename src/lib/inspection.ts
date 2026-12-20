@@ -21,20 +21,38 @@ export function upperFence(scores: number[]): number | null {
 }
 
 export interface TrainingRow {
-  /** Position in the training set (and in the calibration maps). */
+  /** Position in the training images behind the calibration maps, or in the left-out ones. */
   index: number;
   image: string;
   score: number;
-  rank: number;
+  /** Rank among the images in the fit; null for a left-out one. */
+  rank: number | null;
   /** Above the box-plot outlier line of the training scores. */
   outlier: boolean;
+  /** Left out of the fit by the user (scored by the model that never saw it). */
+  excluded: boolean;
 }
 
-/** Training images ranked by their held-out score, highest first. */
-export function inspectTraining(names: string[], scores: number[]): TrainingRow[] {
+const byScore = (a: { score: number; index: number }, b: { score: number; index: number }) =>
+  b.score - a.score || a.index - b.index;
+
+/**
+ * Training images ranked by their held-out score, highest first, then the
+ * left-out ones. The outlier line comes from the images in the fit only.
+ */
+export function inspectTraining(
+  names: string[],
+  scores: number[],
+  excluded: { names: string[]; scores: number[] } = { names: [], scores: [] },
+): TrainingRow[] {
   const fence = upperFence(scores);
-  return names
+  const kept = names
     .map((image, index) => ({ index, image, score: scores[index] }))
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map((r, i) => ({ ...r, rank: i + 1, outlier: fence !== null && r.score > fence }));
+    .sort(byScore)
+    .map((r, i) => ({ ...r, rank: i + 1, outlier: fence !== null && r.score > fence, excluded: false }));
+  const out = excluded.names
+    .map((image, index) => ({ index, image, score: excluded.scores[index] }))
+    .sort(byScore)
+    .map((r) => ({ ...r, rank: null, outlier: false, excluded: true }));
+  return [...kept, ...out];
 }

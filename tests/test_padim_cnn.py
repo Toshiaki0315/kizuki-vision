@@ -143,3 +143,21 @@ def test_batch_maps_match_one_image_at_a_time():
 def test_few_training_images_still_fit():
     det = pd.PadimCnnDetector().fit(_normals(2))
     assert np.isfinite(det.anomaly_map(_normals(1, seed=4)[0])).all()
+
+
+def test_sharpening_shrinks_the_detected_region_around_a_defect():
+    from methods.base import defect_mask
+    imgs = _normals(8, 64, 64)
+    test = _normals(1, 64, 64, seed=21)[0]
+    test[28:34, 28:34] = [0.95, 0.1, 0.1]
+    areas = {}
+    for r in (0, 1):
+        det = pd.PadimCnnDetector({"sharpen_radius": r}).fit_calibrate(imgs, min_area=4)
+        region = defect_mask(det.anomaly_map(test) >= det.auto_threshold_, 4)
+        assert region[31, 31], r  # the defect is still found
+        areas[r] = region.sum()
+    assert areas[1] < areas[0]
+
+
+def test_sharpening_is_on_by_default():
+    assert pd.PadimCnnDetector().params["sharpen_radius"] >= 1

@@ -6,7 +6,8 @@ request per line on stdin; each answer is one JSON line on stdout::
     {"id": 1, "cmd": "analyze_all", "method": "padim_lite", "dataset": "samples/基板配線"}
     {"id": 1, "ok": true, "result": {...}}
 
-Fitted detectors are cached per (method, dataset, size, calibration), so moving
+Fitted detectors are cached per (method, dataset, size, calibration, preprocessing,
+excluded training images), so moving
 the GUI's sliders never re-trains anything: the GUI receives the raw anomaly
 maps plus the held-out calibration maps and thresholds them itself.
 
@@ -42,7 +43,8 @@ ENCODING = {"map": "u16le-base64", "mask": "u8-base64"}
 MAX_LOADED_DATASETS = 2  # decoded datasets kept in memory (one dataset at two sizes, say)
 
 Signature = Tuple[Tuple[str, str, int, int], ...]
-DetectorKey = Tuple[str, str, int, str, str, Signature]  # method, root, size, calibration, preprocess
+# method, root, size, calibration, preprocess, excluded training images, file signature
+DetectorKey = Tuple[str, str, int, str, str, Tuple[str, ...], Signature]
 
 
 @dataclass
@@ -219,17 +221,32 @@ def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -
     return loaded
 
 
+def _exclusions(req: Dict[str, Any], data: LoadedDataset) -> Tuple[str, ...]:
+    """Training images to leave out of the fit: sorted, unknown names dropped."""
+    names = req.get("exclude", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise RequestError("exclude must be a list of training image names")
+    excluded = tuple(sorted(set(names) & set(data.train_names)))
+    if len(excluded) == len(data.train_names):
+        raise RequestError("Cannot exclude every training image")
+    return excluded
+
+
 def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any], Any, LoadedDataset]:
     method, root, size, calibration, preprocess = _params(req)
     data = _load(state, root, size, preprocess)
-    key = (method, str(root.resolve()), size, calibration, preprocess, data.signature)
+    excluded = _exclusions(req, data)
+    kept = [i for i, name in enumerate(data.train_names) if name not in excluded]
+    left_out = [i for i, name in enumerate(data.train_names) if name in excluded]
+    key = (method, str(root.resolve()), size, calibration, preprocess, excluded, data.signature)
     cached = key in state.detectors
     if not cached:
-        for old in [k for k in state.detectors if k[:5] == key[:5]]:  # stale fits of edited files
+        # Fits of files that changed since; fits with other exclusions stay.
+        for old in [k for k in state.detectors if k[:6] == key[:6]]:
             state.detectors.pop(old)
             state.fit_ms.pop(old, None)
         t0 = time.perf_counter()
-        det = discover_methods()[method]().fit_calibrate(data.train, strategy=calibration)
+        det = discover_methods()[method]().fit_calibrate(data.train[kept], strategy=calibration)
         state.fit_ms[key] = round((time.perf_counter() - t0) * 1000.0, 2)
         state.detectors[key] = det
     det = state.detectors[key]
@@ -240,6 +257,11 @@ def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any]
         "auto_threshold": det.auto_threshold_,
         "calibration": det.calibration_,
         "calibration_maps": [_map_b64(m) for m in det.calibration_maps_],
+        # Names of the training images behind `calibration_maps`, in the same order.
+        "train_names": [data.train_names[i] for i in kept],
+        # Left-out training images, scored by this model (which never saw them).
+        "excluded": list(excluded),
+        "excluded_maps": [_map_b64(m) for m in det.anomaly_maps(data.train[left_out])] if left_out else [],
         "fit_ms": state.fit_ms[key],
         "cached": cached,
     }, det, data

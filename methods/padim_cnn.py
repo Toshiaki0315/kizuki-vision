@@ -57,6 +57,7 @@ class PadimCnnDetector(VisualAnomalyDetectorBase):
             "乱数で選んだ 100 次元を使います。特徴マップの位置ごとに、正常画像の特徴の平均と共分散行列を求め "
             "(対角に 0.01 を足して安定化)、各テストパッチの「同じ位置の正規分布」からのマハラノビス距離を異常度とします。"
             "PatchCore が「全画像・全位置の正常パッチから一番近いもの」と比べるのに対し、PaDiM は「その位置にふつう何があるか」と比べます。"
+            "CNN の広い視野で欠陥の周りまで距離が上がる分は、PatchCore (CNN) と同じく近傍 (3×3) の最大値との比を掛けて弱めます。"
             "距離マップを拡大・ガウスぼかしし、学習に使っていない正常画像の距離の分布で正規化します。"
         ),
         algorithm_en=(
@@ -64,8 +65,9 @@ class PadimCnnDetector(VisualAnomalyDetectorBase):
             "(384 dimensions, 1/8 resolution). For every position of the feature map it fits the mean and covariance "
             "of the normal images' features (0.01 added to the diagonal), and a test patch scores its Mahalanobis "
             "distance to the Gaussian of its own position. Where PatchCore compares with the nearest normal patch from "
-            "any image and any position, PaDiM asks what normally appears at that position. The distance map is "
-            "upsampled, Gaussian-smoothed and normalized by the distances of normal images left out of the fit."
+            "any image and any position, PaDiM asks what normally appears at that position. As in PatchCore (CNN), "
+            "each distance is multiplied by its ratio to the highest of its 3x3 neighbours to cut the slopes the CNN's "
+            "wide receptive field spreads around a defect. The distance map is upsampled, Gaussian-smoothed and normalized by the distances of normal images left out of the fit."
         ),
         pros_ja=[
             "推論が速く、正常画像が増えてもメモリと時間がほぼ一定 (位置ごとの平均と共分散だけを持つ)",
@@ -85,7 +87,15 @@ class PadimCnnDetector(VisualAnomalyDetectorBase):
             "With few normal images (fewer than the 100 feature dimensions) the covariance is poorly estimated",
             "Needs PyTorch and pretrained weights (~45 MB)",
         ],
-        default_params={"input_size": 256, "dims": 100, "eps": 0.01, "headroom": 2.0, "seed": 0},
+        default_params={
+            "input_size": 256,
+            "dims": 100,
+            "eps": 0.01,
+            "sharpen_radius": 1,
+            "sharpen_power": 1.0,
+            "headroom": 2.0,
+            "seed": 0,
+        },
     )
 
     # --- features -----------------------------------------------------------
@@ -137,8 +147,9 @@ class PadimCnnDetector(VisualAnomalyDetectorBase):
         sigma = max(4.0 * max(shape) / float(self.params["input_size"]), 0.5)
         for start in range(0, n, SCORE_BATCH):
             part = grids[start:start + SCORE_BATCH]
-            dist = mahalanobis(part.reshape(len(part), -1, d), self.mean_, self.inv_cov_)
-            up = F.interpolate(dist.reshape(len(part), 1, gh, gw).float(), size=shape, mode="bilinear", align_corners=False)
+            dist = mahalanobis(part.reshape(len(part), -1, d), self.mean_, self.inv_cov_).reshape(len(part), 1, gh, gw)
+            dist = cnn.sharpen(dist, int(self.params["sharpen_radius"]), float(self.params["sharpen_power"]))
+            up = F.interpolate(dist.float(), size=shape, mode="bilinear", align_corners=False)
             maps.extend(self.scale_.apply(gaussian_filter(raw, sigma=sigma)) for raw in up[:, 0].numpy())
         return maps
 

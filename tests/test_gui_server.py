@@ -397,3 +397,52 @@ def test_train_images_reject_bad_requests(dataset, tmp_path):
     assert _call(state, cmd="train_images", dataset=str(tmp_path / "missing"))["ok"] is False
     assert _call(state, cmd="train_images", dataset=str(dataset), size=3)["ok"] is False
     assert _call(state, cmd="train_images", dataset=str(dataset), preprocess="blur")["ok"] is False
+
+
+# --- leaving training images out ---------------------------------------------
+
+def _with_bad_training_image(dataset):
+    bad = np.full((32, 32, 3), 0.5)
+    bad[8:24, 8:24] = [0.95, 0.05, 0.05]
+    Image.fromarray((bad * 255).astype(np.uint8)).save(dataset / "train" / "ok_02.png")
+
+
+def test_excluded_training_images_are_left_out_of_the_fit(dataset):
+    _with_bad_training_image(dataset)
+    state = gs.EngineState()
+    base = dict(cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)
+    full = _call(state, **base)["result"]["fit"]
+    assert full["train_names"] == ["ok_00.png", "ok_01.png", "ok_02.png", "ok_03.png"]
+    assert full["excluded"] == [] and full["excluded_maps"] == []
+
+    out = _call(state, **base, exclude=["ok_02.png"])["result"]["fit"]
+    assert out["train_names"] == ["ok_00.png", "ok_01.png", "ok_03.png"]
+    assert len(out["calibration_maps"]) == 3
+    assert out["cached"] is False
+    assert out["auto_threshold"] < full["auto_threshold"]  # the bad image no longer pushes it up
+    # The left-out image is scored by the model that did not see it.
+    assert out["excluded"] == ["ok_02.png"]
+    assert _map(out["excluded_maps"][0]).max() > 0.9
+
+    # Each set of exclusions is its own cached fit; the full one is kept.
+    assert _call(state, **base)["result"]["fit"]["cached"] is True
+    assert _call(state, **base, exclude=["ok_02.png"])["result"]["fit"]["cached"] is True
+
+
+def test_exclusions_are_normalised(dataset):
+    state = gs.EngineState()
+    base = dict(cmd="fit", method="pixel_zscore", dataset=str(dataset), size=32)
+    a = _call(state, **base, exclude=["ok_03.png", "ok_01.png", "gone.png", "ok_01.png"])["result"]
+    assert a["excluded"] == ["ok_01.png", "ok_03.png"]  # sorted, unknown names dropped
+    b = _call(state, **base, exclude=["ok_01.png", "ok_03.png"])["result"]
+    assert b["cached"] is True
+    assert _call(state, **base, exclude=["gone.png"])["result"]["excluded"] == []
+
+
+def test_exclusions_are_validated(dataset):
+    state = gs.EngineState()
+    base = dict(cmd="fit", method="pixel_zscore", dataset=str(dataset), size=32)
+    assert _call(state, **base, exclude="ok_01.png")["ok"] is False
+    assert _call(state, **base, exclude=[1])["ok"] is False
+    every = _call(state, **base, exclude=["ok_00.png", "ok_01.png", "ok_02.png", "ok_03.png"])
+    assert every["ok"] is False and "every" in every["error"]

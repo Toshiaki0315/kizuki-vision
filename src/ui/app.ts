@@ -3,7 +3,8 @@ import { CompareRowCache, sortRows, type CompareRow, type SortDir, type SortKey 
 import { DatasetCatalog } from "../lib/datasets";
 import { PREPROCESSING, type AnalysisOptions, type ExportFile, type TrainImage, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
 import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
-import { inspectTraining, upperFence } from "../lib/inspection";
+import { readExclusions, toggled, writeExclusions } from "../lib/exclusions";
+import { inspectTraining, upperFence, type TrainingRow } from "../lib/inspection";
 import { isCorrect, outcome, OUTCOME_KEYS } from "../lib/outcome";
 import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
@@ -33,6 +34,7 @@ interface Refs {
   summary: HTMLElement;
   images: HTMLElement;
   listTabs: HTMLElement;
+  histogramHint: HTMLElement;
   listLegend: HTMLElement;
   listHead: HTMLElement;
   guide: HTMLElement;
@@ -61,8 +63,8 @@ export class App {
   private imageIdx = 0;
   /** The left list shows the test images or the training images (to check the normal set). */
   private listMode: "test" | "train" = "test";
-  /** Selected training image; -1 selects the highest-scoring one. */
-  private trainIdx = -1;
+  /** Selected training image by name; null selects the highest-scoring one. */
+  private trainSel: string | null = null;
   /** Training images of the current dataset and options, fetched when the check is opened. */
   private trainImages: { key: string; images: TrainImage[] } | null = null;
   private trainLoading: string | null = null;
@@ -230,7 +232,7 @@ export class App {
   private selectDataset(path: string) {
     this.datasetPath = path;
     this.imageIdx = 0;
-    this.trainIdx = -1;
+    this.trainSel = null;
     this.session = null;
     this.cancelCompare();
     this.renderShell();
@@ -394,6 +396,7 @@ export class App {
       summary: h("dl", { class: "metrics" }),
       images: h("ul", { class: "image-list" }),
       listTabs: h("div", { class: "list-tabs", role: "tablist" }),
+      histogramHint: h("p", { class: "hint" }),
       listLegend: h("p", { class: "list-legend" }),
       listHead: h("div", { class: "image-head", "aria-hidden": "true" }),
       guide: h("div", { class: "guide-body" }),
@@ -471,7 +474,7 @@ export class App {
           h("div", { class: "views" }, view("input", "input"), view("heatmap", "heatmap"), view("detected", "detected")),
           h("label", { class: "check" }, gtToggle, " ", this.t("groundTruth"), h("span", { class: "legend gt" }), h("span", { class: "legend box" }), this.t("detected")),
           h("h3", {}, this.t("histogramTitle")),
-          h("p", { class: "hint" }, this.t("histogramHint")),
+          this.refs.histogramHint,
           this.refs.histogram,
           this.refs.histogramLegend,
           this.refs.overlay,
@@ -600,7 +603,33 @@ export class App {
   }
 
   private get options(): AnalysisOptions {
-    return { size: this.size, preprocess: this.preprocess };
+    return { size: this.size, preprocess: this.preprocess, exclude: this.exclusions };
+  }
+
+  /** Training images of the current dataset the user left out of the fit. */
+  private get exclusions(): string[] {
+    return readExclusions(localStorage, this.datasetPath);
+  }
+
+  /** Leave training images out of (or back in) every method's fit, and re-fit. */
+  private setExclusions(names: string[]) {
+    writeExclusions(localStorage, this.datasetPath, names);
+    this.session = null;
+    this.cancelCompare();
+    this.renderCompare();
+    void this.analyze();
+  }
+
+  /** "N training images left out [put all back]", shown above either list. */
+  private exclusionNote(): HTMLElement | null {
+    const n = this.session?.result.fit.excluded.length ?? 0;
+    if (n === 0) return null;
+    return h(
+      "span",
+      { class: "exclusion-note" },
+      this.t("trainExcludedNote", { n }),
+      h("button", { class: "link", onclick: () => this.setExclusions([]) }, this.t("trainRestoreAll")),
+    );
   }
 
   private preprocessField(): HTMLElement {
@@ -682,6 +711,7 @@ export class App {
     const scores = s.imageScores();
     const normal = scores.filter((x) => x.expected === "OK").map((x) => x.score);
     const defect = scores.filter((x) => x.expected === "NG").map((x) => x.score);
+    this.refs.histogramHint.textContent = this.t("histogramHint");
     drawHistogram(this.refs.histogram, {
       normal,
       defect,
@@ -693,6 +723,29 @@ export class App {
     this.refs.histogramLegend.replaceChildren(
       item("normal", this.t("histogramNormal", { n: normal.length })),
       item("defect", this.t("histogramDefect", { n: defect.length })),
+      item("threshold", this.t("histogramThreshold")),
+      item("auto", this.t("histogramAuto")),
+      item("selected", this.t("histogramSelected")),
+    );
+  }
+
+  /** The score chart while checking the training images: their held-out scores and the outlier line. */
+  private drawTrainingScores(s: Session, scores: number[], fence: number | null, selected: TrainingRow) {
+    const excluded = s.excludedScores();
+    this.refs.histogramHint.textContent = this.t("trainHistogramHint");
+    drawHistogram(this.refs.histogram, {
+      normal: scores,
+      defect: excluded,
+      threshold: s.threshold,
+      auto: s.autoThreshold(),
+      selected: selected.score,
+      fence,
+    });
+    const item = (cls: string, text: string) => h("span", { class: "item" }, h("span", { class: `swatch ${cls}` }), text);
+    this.refs.histogramLegend.replaceChildren(
+      item("normal", this.t("trainHistogramKept", { n: scores.length })),
+      ...(excluded.length > 0 ? [item("defect", this.t("trainHistogramExcluded", { n: excluded.length }))] : []),
+      ...(fence !== null ? [item("fence", this.t("trainFence"))] : []),
       item("threshold", this.t("histogramThreshold")),
       item("auto", this.t("histogramAuto")),
       item("selected", this.t("histogramSelected")),
@@ -754,7 +807,7 @@ export class App {
   private setListMode(mode: "test" | "train") {
     if (mode === this.listMode) return;
     this.listMode = mode;
-    if (mode === "train") this.trainIdx = -1; // start at the most suspicious image
+    if (mode === "train") this.trainSel = null; // start at the most suspicious image
     this.update();
   }
 
@@ -780,82 +833,108 @@ export class App {
 
   /** The training images ranked by their held-out score, with outliers to look at. */
   private updateTraining(s: Session) {
+    const fit = s.result.fit;
     const imgs = this.trainImages?.key === this.trainKey ? this.trainImages.images : null;
-    this.refs.listLegend.textContent =
-      this.t("trainLegend") + (s.result.fit.calibration.strategy === "in_sample" ? ` ${this.t("trainInSample")}` : "");
+    this.refs.listLegend.replaceChildren(
+      this.t("trainLegend") + (fit.calibration.strategy === "in_sample" ? ` ${this.t("trainInSample")}` : ""),
+      ...[this.exclusionNote()].filter((x): x is HTMLElement => x !== null),
+    );
     this.refs.listHead.replaceChildren(
       h("span", {}, this.t("imageHeader")),
       h("span", {}, this.t("trainScoreHeader")),
       h("span", {}, this.t("trainCheckHeader")),
     );
-    this.drawScores(-1);
-    if (!imgs || imgs.length !== s.trainingCount) {
+    const byName = new Map((imgs ?? []).map((im) => [im.image, im]));
+    // An older engine sends no names: then the maps follow the training images' order.
+    const names = fit.train_names ?? (imgs && imgs.length === s.trainingCount ? imgs.map((im) => im.image) : null);
+    if (!imgs || !names || ![...names, ...fit.excluded].every((n) => byName.has(n))) {
+      this.drawScores(-1);
       this.refs.images.replaceChildren(h("li", { class: "muted" }, this.t("trainLoading")));
       void this.loadTrainImages();
       return;
     }
     const scores = s.calibrationScores();
-    const rows = inspectTraining(imgs.map((im) => im.image), scores);
+    const rows = inspectTraining(names, scores, { names: fit.excluded, scores: s.excludedScores() });
     const fence = upperFence(scores);
-    if (!rows.some((r) => r.index === this.trainIdx)) this.trainIdx = rows[0].index; // -1 or out of range
-    this.refs.images.replaceChildren(
-      ...rows.map((r) => {
-        const ng = r.score >= s.threshold;
-        const chip = r.outlier
-          ? h("span", { class: "chip warn", title: this.t("trainOutlierHint") }, this.t("trainOutlier"))
-          : h("span", { class: `chip ${ng ? "ng" : "ok"}` }, ng ? "NG" : "OK");
-        return h(
-          "li",
-          {},
-          h(
-            "button",
-            {
-              class: `image-item${r.index === this.trainIdx ? " selected" : ""}`,
-              onclick: () => ((this.trainIdx = r.index), this.update()),
-            },
-            h("span", { class: "name", title: r.image }, ...breakAfterUnderscores(r.image)),
-            h("span", { class: "score" }, fmt(r.score)),
-            chip,
-          ),
-        );
-      }),
-    );
+    if (!rows.some((r) => r.image === this.trainSel)) this.trainSel = rows[0].image;
+    const row = rows.find((r) => r.image === this.trainSel)!;
+    this.drawTrainingScores(s, scores, fence, row);
+    this.refs.images.replaceChildren(...rows.map((r) => h("li", {}, this.trainingItem(s, r))));
 
-    const row = rows.find((r) => r.index === this.trainIdx)!;
-    const img = imgs[row.index];
-    const map = s.trainingMap(row.index);
-    const j = s.judgeTraining(row.index);
+    const img = byName.get(row.image)!;
+    const map = s.trainingMap(row.index, row.excluded);
+    const j = s.judgeTraining(row.index, row.excluded);
     this.refs.viewTitle.replaceChildren(
       `${this.t("trainCheck")} — ${img.image}`,
-      h("span", { class: "muted" }, `  ${this.t("trainViewNote")}`),
+      h("span", { class: "muted" }, `  ${this.t(row.excluded ? "trainViewNoteExcluded" : "trainViewNote")}`),
     );
     const aspect = s.result.aspect ?? 1;
     drawHeatmap(this.refs.views.heatmap, map.data, map.width, map.height, aspect);
     const token = this.token;
-    const idx = row.index;
+    const sel = row.image;
     void decodePng(img.input_png).then((input) => {
-      if (token !== this.token || this.listMode !== "train" || idx !== this.trainIdx) return;
+      if (token !== this.token || this.listMode !== "train" || sel !== this.trainSel) return;
       drawInput(this.refs.views.input, input, aspect);
       drawDetected(this.refs.views.detected, input, j.mask, j.bboxes, null, aspect);
     });
 
     const dl = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
-    const before = s.autoThreshold();
-    const after = s.autoThresholdWithout(row.index);
+    const exclusions = fit.excluded;
+    const toggle = h(
+      "button",
+      {
+        class: "action exclude-toggle",
+        disabled: this.loading !== null || (!row.excluded && s.trainingCount <= 1),
+        onclick: () => this.setExclusions(toggled(exclusions, row.image)),
+      },
+      this.t(row.excluded ? "trainRestore" : "trainExclude"),
+    );
+    const facts = row.excluded
+      ? [...dl(this.t("trainState"), this.t("trainExcludedState"), "muted"), ...dl(this.t("trainScoreHeader"), fmt(row.score))]
+      : (() => {
+          const before = s.autoThreshold();
+          const after = s.autoThresholdWithout(row.index);
+          return [
+            ...dl(this.t("trainRank"), `${row.rank} / ${s.trainingCount}`),
+            ...dl(this.t("trainScoreHeader"), fmt(row.score), row.outlier ? "bad" : ""),
+            ...dl(this.t("trainFence"), fmt(fence)),
+            h("dt", { title: this.t("trainWithoutHint") }, this.t("trainWithout")),
+            h("dd", { class: `nowrap${after < before - 1e-9 ? " good" : ""}` }, `${fmt(before)} → ${fmt(after)}`),
+          ];
+        })();
     this.refs.metrics.replaceChildren(
       ...dl(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
-      ...dl(this.t("trainRank"), `${row.rank} / ${rows.length}`),
-      ...dl(this.t("trainScoreHeader"), fmt(row.score), row.outlier ? "bad" : ""),
-      ...dl(this.t("trainFence"), fmt(fence)),
-      h("dt", { title: this.t("trainWithoutHint") }, this.t("trainWithout")),
-      h("dd", { class: `nowrap${after < before - 1e-9 ? " good" : ""}` }, `${fmt(before)} → ${fmt(after)}`),
+      ...facts,
       ...dl(this.t("maxScore"), fmt(j.maxScore)),
       ...dl(this.t("defectArea"), `${j.defectArea} px`),
+      h("dd", { class: "full" }, toggle),
+    );
+  }
+
+  private trainingItem(s: Session, r: TrainingRow): HTMLElement {
+    const ng = r.score >= s.threshold;
+    const chip = r.excluded
+      ? h("span", { class: "chip off", title: this.t("trainExcludedHint") }, this.t("trainExcludedChip"))
+      : r.outlier
+        ? h("span", { class: "chip warn", title: this.t("trainOutlierHint") }, this.t("trainOutlier"))
+        : h("span", { class: `chip ${ng ? "ng" : "ok"}` }, ng ? "NG" : "OK");
+    return h(
+      "button",
+      {
+        class: `image-item${r.image === this.trainSel ? " selected" : ""}${r.excluded ? " excluded" : ""}`,
+        onclick: () => ((this.trainSel = r.image), this.update()),
+      },
+      h("span", { class: "name", title: r.image }, ...breakAfterUnderscores(r.image)),
+      h("span", { class: "score" }, fmt(r.score)),
+      chip,
     );
   }
 
   private updateTest(s: Session) {
-    this.refs.listLegend.textContent = this.t("listLegend");
+    this.refs.listLegend.replaceChildren(
+      this.t("listLegend"),
+      ...[this.exclusionNote()].filter((x): x is HTMLElement => x !== null),
+    );
     this.refs.listHead.replaceChildren(
       h("span", {}, this.t("imageHeader")),
       h("span", {}, this.t("verdictHeader")),

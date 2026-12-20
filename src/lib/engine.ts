@@ -11,6 +11,8 @@ export const PREPROCESSING: readonly Preprocess[] = ["none", "align"];
 export interface AnalysisOptions {
   size: number;
   preprocess: Preprocess;
+  /** Training images to leave out of the fit (sorted). */
+  exclude?: string[];
 }
 
 export interface MethodInfo {
@@ -39,6 +41,12 @@ export interface FitResult {
   calibration: Record<string, unknown>;
   /** Held-out normal maps, row-major width x height. */
   calibration_maps: ArrayLike<number>[];
+  /** Training images behind `calibration_maps`, same order; null from an older engine. */
+  train_names: string[] | null;
+  /** Training images left out of the fit. */
+  excluded: string[];
+  /** Left-out images scored by this model (which never saw them), same order as `excluded`. */
+  excluded_maps: ArrayLike<number>[];
   fit_ms: number;
   cached: boolean;
 }
@@ -71,7 +79,12 @@ export interface AnalysisResult {
 
 type Wire<T, K extends keyof T, V> = Omit<T, K> & { [P in K]: V };
 interface AnalysisWire {
-  fit: Wire<FitResult, "calibration_maps", string[]>;
+  fit: Omit<FitResult, "calibration_maps" | "train_names" | "excluded" | "excluded_maps"> & {
+    calibration_maps: string[];
+    train_names?: string[];
+    excluded?: string[];
+    excluded_maps?: string[];
+  };
   images: Wire<ImageResult, "anomaly_map" | "gt_mask", string | null>[];
   aspect?: number;
   pixel_auroc?: number | null;
@@ -105,7 +118,13 @@ function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
     throw new Error(`Unsupported map encoding from the engine: ${JSON.stringify(enc)}`);
   }
   return {
-    fit: { ...wire.fit, calibration_maps: wire.fit.calibration_maps.map(decodeMap) },
+    fit: {
+      ...wire.fit,
+      calibration_maps: wire.fit.calibration_maps.map(decodeMap),
+      train_names: wire.fit.train_names ?? null,
+      excluded: wire.fit.excluded ?? [],
+      excluded_maps: (wire.fit.excluded_maps ?? []).map(decodeMap),
+    },
     images: wire.images.map((im) => ({
       ...im,
       anomaly_map: decodeMap(im.anomaly_map as string),
@@ -165,7 +184,14 @@ export function createEngine(invoke: InvokeFn) {
       ).images,
     analyzeAll: async (method: string, dataset: string, opts: AnalysisOptions) =>
       decodeAnalysis(
-        await request<AnalysisWire>({ cmd: "analyze_all", method, dataset, size: opts.size, preprocess: opts.preprocess }),
+        await request<AnalysisWire>({
+          cmd: "analyze_all",
+          method,
+          dataset,
+          size: opts.size,
+          preprocess: opts.preprocess,
+          ...(opts.exclude?.length ? { exclude: opts.exclude } : {}),
+        }),
       ),
   };
 }

@@ -4,6 +4,8 @@
  * Parity is pinned by src/lib/__fixtures__/parity.json (tools/gen_ts_parity.py).
  */
 
+import { allowedNgCount } from "./fpr";
+
 export interface ScoreMap {
   width: number;
   height: number;
@@ -194,7 +196,7 @@ const NEIGHBOURS_4 = [0, -1, -1, 0, 1, 0, 0, 1];
 export function autoThreshold(normalMaps: ScoreMap[], minArea: number, allowedFpr = 0): number {
   if (!(allowedFpr >= 0 && allowedFpr < 1)) throw new RangeError(`allowedFpr must be in [0, 1): ${allowedFpr}`);
   if (normalMaps.length === 0) return 0.5;
-  const allowedNg = Math.floor(allowedFpr * normalMaps.length + 1e-9);
+  const allowedNg = allowedNgCount(allowedFpr, normalMaps.length);
   // The threshold sits on the (allowedNg + 1)-th highest region score. A map's region
   // score never exceeds its highest pixel: search the maps with the highest peaks
   // first and stop once no remaining peak can enter the top allowedNg + 1.

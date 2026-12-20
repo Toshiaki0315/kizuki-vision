@@ -105,7 +105,7 @@
   "histogramSelected": "Selected image",
   "allowedFpr": "Allowed false-positive rate",
   "allowedFprZero": "0% (every normal image OK)",
-  "allowedFprHint": "When the auto threshold is set, up to this share of the training normals (each scored by a model trained without it) may be judged NG. Then a few odd normal images no longer push the threshold up until defects are missed. Also used for the comparison table's auto thresholds.",
+  "allowedFprHint": "When the auto threshold is set, up to this share of the training normals (each scored by a model trained without it) may be judged NG. Then a few odd normal images no longer push the threshold up until defects are missed. Also used for the comparison table's auto thresholds. The default is 2% (2 of 100 images may be NG; with fewer than 50 none may).",
   "exportScore": "Decision score (NG at or above the threshold)",
   "exportArea": "Defect area (px)",
   "exportInferMs": "Inference (ms/image)",
@@ -141,5 +141,18 @@
   "trainRank": "Score rank",
   "trainFence": "Outlier line",
   "trainWithout": "Auto threshold without it",
-  "trainWithoutHint": "Estimated auto threshold if this image were left out of training (the other images keep their scores). A big drop means this one image is pushing the threshold up"
+  "trainWithoutHint": "Estimated auto threshold if this image were left out of training (the other images keep their scores). A big drop means this one image is pushing the threshold up",
+  "exportExcluded": "Training images left out",
+  "trainExclude": "Leave this image out of training",
+  "trainRestore": "Put back into training",
+  "trainRestoreAll": "Put all back",
+  "trainExcludedNote": "{n} training images are left out of training.",
+  "trainExcludedChip": "Left out",
+  "trainExcludedHint": "Left out of training; scored by the model trained without it",
+  "trainExcludedState": "Left out of training",
+  "trainState": "State",
+  "trainViewNoteExcluded": "(left out of training; scored by the model trained without it)",
+  "trainHistogramHint": "Scores of the training images, each by a model trained without it. Images right of the orange dashed line (the outlier line) differ from the other training images: check them. The white line is the current threshold; training images right of it are NG with the current settings.",
+  "trainHistogramKept": "Training images ({n})",
+  "trainHistogramExcluded": "Left out of training ({n})"
 }

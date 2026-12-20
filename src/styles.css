@@ -171,8 +171,15 @@ button.small:hover { border-color: var(--accent); }
 .swatch.normal { background: var(--ok); }
 .swatch.defect { background: var(--ng); }
 .swatch.threshold { width: 2px; height: 12px; background: #e6edf3; }
+.swatch.fence { width: 0; height: 12px; border-left: 2px dashed #ffa657; }
 .swatch.auto { width: 0; height: 12px; border-left: 2px dotted var(--muted); }
 .swatch.selected { width: 0; height: 0; border-radius: 0; border: 5px solid transparent; border-top: 7px solid var(--accent); border-bottom: 0; }
 .field.inline { flex-direction: row; align-items: center; justify-content: space-between; font-size: 12px; margin-top: 6px; }
 .field.inline select { max-width: 60%; }
 .nowrap { white-space: nowrap; }
+.chip.off { background: #2a2f37; color: var(--muted); white-space: nowrap; }
+.image-item.excluded .name, .image-item.excluded .score { color: var(--muted); text-decoration: line-through; }
+.exclusion-note { display: block; margin-top: 4px; color: #ffd23c; }
+button.link { background: none; border: none; color: var(--accent); padding: 0 0 0 6px; cursor: pointer; text-decoration: underline; font-size: inherit; }
+.metrics dd.full { grid-column: 1 / -1; margin: 8px 0 0; }
+.exclude-toggle { width: 100%; }
