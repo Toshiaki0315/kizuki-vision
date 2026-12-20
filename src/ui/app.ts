@@ -1,56 +1,36 @@
-/** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
-import {
-  compareRow,
-  CompareRowCache,
-  indistinguishableFromBest,
-  sortRows,
-  type CompareRow,
-  type SortDir,
-  type SortKey,
-} from "../lib/compare";
+/**
+ * Kizuki-Vision main window: the state, the actions and the layout. The parts it
+ * draws are in setup.ts (first run), lists.ts (the left list), compareView.ts
+ * (the comparison panel), exportRun.ts (writing an export) and parts.ts.
+ */
+import { compareRow, CompareRowCache, sortRows, type CompareRow } from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
 import { PREPROCESSING, type AnalysisOptions, type ExportFile, type FitResult, type TrainImage, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
 import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
-import {
-  labelConsensus,
-  trainingConsensus,
-  trustedMethods,
-  typicalNormal,
-  type LabelVotes,
-  type TrainingVotes,
-} from "../lib/consensus";
+import { labelConsensus, trainingConsensus, trustedMethods, typicalNormal, type LabelVotes, type TrainingVotes } from "../lib/consensus";
 import { readExclusions, toggled, writeExclusions } from "../lib/exclusions";
 import { inspectTraining, upperFence, type TrainingRow } from "../lib/inspection";
-import { isCorrect, outcome, OUTCOME_KEYS } from "../lib/outcome";
 import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
 import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution } from "../lib/resolution";
 import { ResultStore } from "../lib/results";
-import { describeSetup, type EnvStatus } from "../lib/setup";
-import { Session, SessionCache } from "../lib/session";
-import { ciRange, fmt, h, pct } from "./dom";
-import { recommend } from "../lib/recommend";
-import { recommendSetting, bestPerSetting, runPool, sameSetting, searchGrid, type Setting, type SettingPick, type SettingRows } from "../lib/search";
-import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, exportImagePng, HIST_PAD, VIEW_SIZE } from "./draw";
-import {
-  comparisonTable,
-  exportFolderName,
-  imageFileName,
-  imageTable,
-  labelCheckTable,
-  settingsTable,
-  toCsv,
-  trainingCheckTable,
-} from "../lib/exporter";
+import { Session, SessionCache, type ImageEvaluation } from "../lib/session";
+import { runPool, sameSetting, searchGrid, type SettingPick, type SettingRows } from "../lib/search";
+import { comparisonTable, exportFolderName, imageTable, labelCheckTable, settingsTable, toCsv, trainingCheckTable } from "../lib/exporter";
 import { thresholdFromX } from "../lib/histogram";
+import { compareControls, compareTable, nextSort, recommendation, searchResult, settingLabel, type CompareSort } from "./compareView";
+import { fmt, h, pct } from "./dom";
+import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, HIST_PAD, VIEW_SIZE } from "./draw";
+import { failureMessage, imageFile, runExport } from "./exportRun";
+import { labelItem, legendItem, methodList, needCompare, testItem, trainingItem, votesItem } from "./lists";
+import { appHeader, metricRow, withCi, type Tr } from "./parts";
+import { setupMain, type SetupState } from "./setup";
 
 /** localStorage key: whether the export section is unfolded. */
 const EXPORT_OPEN_KEY = "kizuki.exportOpen";
 const DEFAULT_MIN_AREA = 20;
 const PREFERRED_METHOD = "padim_lite";
 const PREFERRED_DATASET = "基板配線";
-/** Exported images sent to the backend per request. */
-const EXPORT_BATCH = 8;
 
 interface Refs {
   threshold: HTMLInputElement;
@@ -105,6 +85,8 @@ export class App {
   /** Training images of the current dataset and options, fetched when the check is opened. */
   private trainImages: { key: string; images: TrainImage[] } | null = null;
   private trainLoading: string | null = null;
+  /** Options key whose training images failed to load: not retried until the tab is opened again. */
+  private trainFailed: string | null = null;
   /** Exact what-if fits: the current fit with one more training image left out. */
   private whatIf = new Map<string, FitResult | "pending" | "error">();
   private session: Session | null = null;
@@ -135,10 +117,10 @@ export class App {
     errors: string[];
   } | null = null;
   /** Set while the Python environment is not ready: the setup screen is shown instead. */
-  private setup: { status: EnvStatus; checking: boolean; retried: boolean } | null = null;
+  private setup: SetupState | null = null;
   /** Analyses the backend runs at once (engine processes). */
   private workers = 1;
-  private compareSort: { key: SortKey; dir: SortDir } = { key: "imageAuroc", dir: "desc" };
+  private compareSort: CompareSort = { key: "imageAuroc", dir: "desc" };
   private readonly rowCache = new CompareRowCache();
 
   private exportImages = true;
@@ -160,9 +142,8 @@ export class App {
     this.catalog = new DatasetCatalog(engine, localStorage);
   }
 
-  private t(key: MessageKey, vars?: Record<string, string | number>) {
-    return t(this.lang, key, vars);
-  }
+  /** Messages in the current language (a bound function, to hand to the view parts). */
+  private readonly t: Tr = (key, vars) => t(this.lang, key, vars);
 
   async start(): Promise<void> {
     const status = await this.engine.environment();
@@ -199,8 +180,7 @@ export class App {
   private async analyze(): Promise<void> {
     if (!this.dataset) return;
     const token = ++this.token;
-    const method = this.methods.find((m) => m.id === this.methodId)!;
-    this.loading = this.t("loadingFit", { method: localize(method.name, this.lang) });
+    this.loading = this.t("loadingFit", { method: this.methodName(this.methodId) });
     this.error = null;
     this.refreshStatus();
     try {
@@ -231,7 +211,7 @@ export class App {
     const dataset = this.dataset.path;
     const opts = this.options;
     const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset, opts));
-    const name = (id: string) => localize(this.methods.find((m) => m.id === id)!.name, this.lang);
+    const name = (id: string) => this.methodName(id);
     this.compareErrors = [];
     const out = await this.store.analyzeMany(
       missing,
@@ -268,7 +248,6 @@ export class App {
     const grid = searchGrid();
     const methods = this.methods.map((m) => m.id);
     const tasks = grid.flatMap((setting) => methods.map((method) => ({ setting, method })));
-    const settingName = (st: Setting) => this.settingLabel(st);
     this.searchProgress = this.t("searchProgress", { done: 0, total: tasks.length });
     this.renderCompare();
     const out = await runPool(
@@ -298,7 +277,7 @@ export class App {
         setting,
         rows: tasks.flatMap((t, i) => (sameSetting(t.setting, setting) && out.results[i] ? [out.results[i]!] : [])),
       })),
-      errors: out.errors.map((e) => `${settingName(e.task.setting)}・${this.methodName(e.task.method)}`),
+      errors: out.errors.map((e) => `${settingLabel(this.t, e.task.setting)}・${this.methodName(e.task.method)}`),
     };
     this.renderCompare();
   }
@@ -306,10 +285,6 @@ export class App {
   private cancelSearch() {
     this.searchToken++;
     this.searchProgress = null;
-  }
-
-  private settingLabel(st: Setting): string {
-    return `${st.size} px・${this.t(preprocessLabelKey(st.preprocess))}`;
   }
 
   /** Switch to a setting and method found by the search. */
@@ -328,80 +303,6 @@ export class App {
     void this.analyze();
   }
 
-  /** The search's outcome for this dataset: the setting to use, and the best method of each. */
-  private searchView(name: (id: string) => string): HTMLElement[] {
-    const s = this.search;
-    if (!s || s.dataset !== this.dataset.path || s.exclude !== this.exclusions.join("\u0001")) return [];
-    const rec = recommendSetting(s.results);
-    const current = (p: SettingPick) =>
-      p.setting.size === this.size && p.setting.preprocess === this.preprocess && p.row.method === this.methodId;
-    const tied = new Set(rec?.contenders ?? []);
-    const stale = scaleMinArea(s.minArea, s.size, this.size) !== this.minArea || s.allowedFpr !== this.allowedFpr;
-    const label = (p: SettingPick) => `${this.settingLabel(p.setting)}・${name(p.row.method)}`;
-    const others = rec ? rec.contenders.length - 1 : 0;
-    const why = !rec
-      ? ""
-      : {
-          clear: () => this.t("searchClear"),
-          fastest: () => this.t("searchTiedFastest", { n: others }),
-          accurate: () => this.t("searchTiedAccurate", { n: others }),
-          faster: () => this.t("searchFaster", { best: label(rec.mostAccurate), n: others, times: rec.speedup.toFixed(1) }),
-        }[rec.reason]();
-    const picks = bestPerSetting(s.results);
-    const table = h(
-      "table",
-      { class: "compare-table search-table" },
-      h(
-        "thead",
-        {},
-        h("tr", {}, ...["searchColSetting", "searchColMethod", "colAccuracy", "inferShort"].map((k) => h("th", {}, this.t(k as MessageKey)))),
-      ),
-      h(
-        "tbody",
-        {},
-        ...picks.map((p) => {
-          const inContention = [...tied].some((c) => sameSetting(c.setting, p.setting) && c.row.method === p.row.method);
-          return h(
-            "tr",
-            {
-              class: [current(p) ? "selected" : "", inContention ? "tie-best" : ""].join(" ").trim(),
-              title: this.t("searchRowHint"),
-              onclick: () => this.applySetting(p),
-            },
-            h("td", {}, this.settingLabel(p.setting)),
-            h("td", {}, name(p.row.method)),
-            h("td", { class: "num" }, pct(p.row.accuracy), h("span", { class: "ci" }, ciRange(p.row.ci.accuracy))),
-            h("td", { class: "num" }, fmt(p.row.inferMs, 1, " ms")),
-          );
-        }),
-      ),
-    );
-    return [
-      h(
-        "div",
-        { class: "recommend search-result" },
-        h("h3", {}, this.t("searchTitle")),
-        rec
-          ? h(
-              "p",
-              {},
-              h("strong", {}, `${this.t("recommendLabel")}: ${label(rec.pick)}`),
-              ` — ${this.t("colAccuracy")} ${pct(rec.pick.row.accuracy)} (${this.t("ciLabel")} ${ciRange(rec.pick.row.ci.accuracy)})、${this.t("inferShort")} ${fmt(rec.pick.row.inferMs, 1, " ms")}`,
-            )
-          : h("p", { class: "muted" }, this.t("searchNoLabels")),
-        why ? h("p", { class: "hint" }, why) : null,
-        stale ? h("p", { class: "search-stale" }, this.t("searchStale")) : null,
-        s.errors.length ? h("p", { class: "error-text" }, this.t("searchErrors", { list: s.errors.join("、") })) : null,
-        rec
-          ? current(rec.pick)
-            ? h("span", { class: "muted" }, this.t("searchInUse"))
-            : h("button", { class: "small", onclick: () => this.applySetting(rec.pick) }, this.t("searchApply"))
-          : null,
-        h("div", { class: "table-wrap" }, table),
-      ),
-    ];
-  }
-
   private cancelCompare() {
     this.compareToken++;
     this.compareProgress = null;
@@ -415,7 +316,6 @@ export class App {
     });
     return sortRows(rows, this.compareSort.key, this.compareSort.dir);
   }
-
 
   private selectMethod(id: string) {
     if (id === this.methodId || this.loading !== null) return;
@@ -474,85 +374,40 @@ export class App {
     this.exportFolder = null;
     const at = new Date();
     const tr = (k: MessageKey) => this.t(k);
-    const methodName = (id: string) => {
-      const m = this.methods.find((x) => x.id === id);
-      return m ? localize(m.name, this.lang) : id;
-    };
+    const methodName = (id: string) => this.methodName(id);
     // Snapshot now: sliders may move while the images are written.
     const methodId = this.methodId;
     const dataset = this.dataset;
     const evals = s.evaluateAll();
     const scores = s.imageScores();
-    const threshold = s.threshold;
+    const caption = { method: methodName(methodId), threshold: s.threshold };
     const total = this.exportImages ? evals.length : 0;
-    const progress = (done: number) => {
-      this.exportMessage = { text: this.t("exportProgress", { done, total }), error: false };
-      this.refreshStatus();
-    };
-    const tables: ExportFile[] = [
-      { path: "images.csv", text: toCsv(imageTable(s, tr)) },
-      { path: "comparison.csv", text: toCsv(comparisonTable(this.compareRows(), methodName, tr)) },
+    const settings = { dataset: dataset.name, datasetPath: dataset.path, method: methodName(methodId), methodId, size: this.size, preprocess: this.preprocess, session: s, exportedAt: at };
+    const out = await runExport(
+      this.engine,
       {
-        path: "settings.csv",
-        text: toCsv(
-          settingsTable(
-            {
-              dataset: dataset.name,
-              datasetPath: dataset.path,
-              method: methodName(methodId),
-              methodId,
-              size: this.size,
-              preprocess: this.preprocess,
-              session: s,
-              exportedAt: at,
-            },
-            tr,
-          ),
-        ),
+        dir,
+        folderName: exportFolderName(dataset.name, methodId, at),
+        tables: [
+          { path: "images.csv", text: toCsv(imageTable(s, tr)) },
+          { path: "comparison.csv", text: toCsv(comparisonTable(this.compareRows(), methodName, tr)) },
+          { path: "settings.csv", text: toCsv(settingsTable(settings, tr)) },
+          ...this.checkFiles(s, methodName, tr),
+        ],
+        images: total,
+        image: (i) => imageFile(this.t, evals[i], i, total, { ...caption, score: scores[i].score }, s.result.aspect ?? 1),
       },
-      ...this.checkFiles(s, methodName, tr),
-    ];
-    let folder: string | null = null;
-    try {
-      progress(0);
-      folder = await this.engine.exportCreate(dir, exportFolderName(dataset.name, methodId, at));
-      await this.engine.exportWrite(folder, tables);
-      const aspect = s.result.aspect ?? 1;
-      for (let start = 0; start < total; start += EXPORT_BATCH) {
-        const batch: ExportFile[] = [];
-        for (let i = start; i < Math.min(total, start + EXPORT_BATCH); i++) {
-          const e = evals[i];
-          const input = await decodePng(e.image.input_png);
-          const caption = this.t("exportCaption", {
-            image: e.image.image,
-            verdict: e.judgement.label,
-            expected: e.image.expected ?? this.t("na"),
-            score: scores[i].score.toFixed(3),
-            method: methodName(methodId),
-            threshold: threshold.toFixed(3),
-          });
-          batch.push({
-            path: imageFileName(i, e.image.image, total),
-            base64: exportImagePng(input, e.image.anomaly_map, e.judgement.mask, e.judgement.bboxes, e.image.gt_mask, caption, aspect),
-          });
-        }
-        await this.engine.exportWrite(folder, batch);
-        progress(Math.min(total, start + EXPORT_BATCH));
-      }
-      this.exportMessage = { text: this.t("exportDone", { path: folder }), error: false };
-      this.exportFolder = folder;
-    } catch (e) {
-      // Leave no half-written folder behind to be mistaken for a finished export.
-      const gone = folder === null || (await this.engine.exportDiscard(folder).catch(() => false));
-      const failed = this.t("exportFailed", { error: String(e) });
-      this.exportMessage = {
-        text: folder === null ? failed : `${failed} ${gone ? this.t("exportDiscarded") : this.t("exportLeft", { path: folder })}`,
-        error: true,
-      };
-    } finally {
-      this.exporting = false;
-      this.refreshStatus();
-    }
+      (done) => {
+        this.exportMessage = { text: this.t("exportProgress", { done, total }), error: false };
+        this.refreshStatus();
+      },
+    );
+    this.exportMessage = out.ok
+      ? { text: this.t("exportDone", { path: out.folder }), error: false }
+      : { text: failureMessage(this.t, out), error: true };
+    this.exportFolder = out.ok ? out.folder : null;
+    this.exporting = false;
+    this.refreshStatus();
   }
 
   private async revealExport(): Promise<void> {
@@ -631,36 +486,11 @@ export class App {
     const exportImages = h("input", { type: "checkbox", checked: this.exportImages });
     exportImages.addEventListener("change", () => (this.exportImages = exportImages.checked));
 
-    const datasetSelect = h("select", { "aria-label": this.t("dataset"), disabled: this.datasets.length === 0 });
-    const current = this.dataset?.path;
-    for (const [source, label] of [["samples", "groupSamples"], ["added", "groupAdded"]] as const) {
-      const entries = this.catalog.entries.filter((e) => e.source === source);
-      if (entries.length === 0) continue;
-      datasetSelect.append(
-        h("optgroup", { label: this.t(label) },
-          ...entries.map((e) => h("option", { value: e.info.path, selected: e.info.path === current, title: e.info.path }, e.info.name)),
-        ),
-      );
-    }
-    datasetSelect.addEventListener("change", () => this.selectDataset(datasetSelect.value));
-    const isAdded = this.catalog.entries.some((e) => e.info.path === current && e.source === "added");
-    const folderButtons = h(
-      "div",
-      { class: "folder-buttons" },
-      h("button", { class: "small", onclick: () => void this.openFolder() }, this.t("openFolder")),
-      isAdded ? h("button", { class: "small", onclick: () => this.removeDataset() }, this.t("removeFolder")) : null,
-    );
-
     const view = (key: keyof typeof views, label: MessageKey) =>
       h("figure", { class: "view" }, views[key], h("figcaption", {}, this.t(label)));
 
     this.host.replaceChildren(
-      h(
-        "header",
-        { class: "app-header" },
-        h("h1", {}, this.t("appTitle"), h("span", { class: "subtitle" }, ` | ${this.t("appSubtitle")}`)),
-        h("button", { class: "lang", onclick: () => this.toggleLang() }, this.t("language")),
-      ),
+      appHeader(this.t, () => this.toggleLang()),
       this.refs.error,
       h(
         "main",
@@ -669,8 +499,8 @@ export class App {
           "section",
           { class: "panel side" },
           h("h2", {}, this.t("datasetPanel")),
-          h("label", { class: "field" }, h("span", {}, this.t("dataset")), datasetSelect),
-          folderButtons,
+          h("label", { class: "field" }, h("span", {}, this.t("dataset")), this.datasetSelect()),
+          this.folderButtons(),
           this.resolutionField(),
           this.preprocessField(),
           ...this.notices.map((n) => h("div", { class: "notice" }, n)),
@@ -727,6 +557,35 @@ export class App {
     this.refreshStatus();
   }
 
+  /** The bundled samples and the folders the user added, in two groups. */
+  private datasetSelect(): HTMLSelectElement {
+    const select = h("select", { "aria-label": this.t("dataset"), disabled: this.datasets.length === 0 });
+    const current = this.dataset?.path;
+    for (const [source, label] of [["samples", "groupSamples"], ["added", "groupAdded"]] as const) {
+      const entries = this.catalog.entries.filter((e) => e.source === source);
+      if (entries.length === 0) continue;
+      select.append(
+        h("optgroup", { label: this.t(label) },
+          ...entries.map((e) => h("option", { value: e.info.path, selected: e.info.path === current, title: e.info.path }, e.info.name)),
+        ),
+      );
+    }
+    select.addEventListener("change", () => this.selectDataset(select.value));
+    return select;
+  }
+
+  /** "Open folder…", and "Remove from list" for a folder the user added. */
+  private folderButtons(): HTMLElement {
+    const current = this.dataset?.path;
+    const isAdded = this.catalog.entries.some((e) => e.info.path === current && e.source === "added");
+    return h(
+      "div",
+      { class: "folder-buttons" },
+      h("button", { class: "small", onclick: () => void this.openFolder() }, this.t("openFolder")),
+      isAdded ? h("button", { class: "small", onclick: () => this.removeDataset() }, this.t("removeFolder")) : null,
+    );
+  }
+
   private toggleLang() {
     this.lang = this.lang === "ja" ? "en" : "ja";
     localStorage.setItem("kizuki.lang", this.lang);
@@ -737,41 +596,9 @@ export class App {
 
   /** Python is missing or incomplete: show the script to run and a re-check button. */
   private renderSetup(): void {
-    const setup = this.setup!;
-    const d = describeSetup(setup.status);
-    const copy = h("button", { class: "small" }, this.t("setupCopy"));
-    copy.addEventListener("click", () => {
-      void navigator.clipboard.writeText(d.command ?? "").then(() => (copy.textContent = this.t("setupCopied")));
-    });
-    const recheck = h(
-      "button",
-      { class: "action", disabled: setup.checking, onclick: () => void this.recheckSetup() },
-      setup.checking ? this.t("setupChecking") : this.t("setupRecheck"),
-    );
     this.host.replaceChildren(
-      h(
-        "header",
-        { class: "app-header" },
-        h("h1", {}, this.t("appTitle"), h("span", { class: "subtitle" }, ` | ${this.t("appSubtitle")}`)),
-        h("button", { class: "lang", onclick: () => this.toggleLang() }, this.t("language")),
-      ),
-      h(
-        "main",
-        { class: "setup" },
-        h(
-          "section",
-          { class: "panel setup-card" },
-          h("h2", {}, this.t("setupTitle")),
-          h("p", { class: "setup-reason" }, this.t(d.reason.key, d.reason.vars)),
-          d.command === null ? null : h("p", {}, this.t("setupHowTo")),
-          d.command === null ? null : h("div", { class: "setup-command" }, h("code", {}, d.command), copy),
-          d.detail
-            ? h("details", {}, h("summary", {}, this.t("setupDetail")), h("pre", { class: "setup-detail" }, d.detail))
-            : null,
-          setup.retried && !setup.checking && d.command !== null ? h("p", { class: "notice" }, this.t("setupStillNotReady")) : null,
-          h("div", { class: "setup-actions" }, recheck),
-        ),
-      ),
+      appHeader(this.t, () => this.toggleLang()),
+      setupMain(this.t, this.setup!, () => void this.recheckSetup()),
     );
   }
 
@@ -832,15 +659,17 @@ export class App {
   }
 
   /** "N training images left out [put all back]", shown above either list. */
-  private exclusionNote(): HTMLElement | null {
+  private exclusionNote(): HTMLElement[] {
     const n = this.session?.result.fit.excluded.length ?? 0;
-    if (n === 0) return null;
-    return h(
-      "span",
-      { class: "exclusion-note" },
-      this.t("trainExcludedNote", { n }),
-      h("button", { class: "link", onclick: () => this.setExclusions([]) }, this.t("trainRestoreAll")),
-    );
+    if (n === 0) return [];
+    return [
+      h(
+        "span",
+        { class: "exclusion-note" },
+        this.t("trainExcludedNote", { n }),
+        h("button", { class: "link", onclick: () => this.setExclusions([]) }, this.t("trainRestoreAll")),
+      ),
+    ];
   }
 
   private preprocessField(): HTMLElement {
@@ -930,13 +759,12 @@ export class App {
       auto: s.autoThreshold(),
       selected: scores[selected]?.score ?? null,
     });
-    const item = (cls: string, text: string) => h("span", { class: "item" }, h("span", { class: `swatch ${cls}` }), text);
     this.refs.histogramLegend.replaceChildren(
-      item("normal", this.t("histogramNormal", { n: normal.length })),
-      item("defect", this.t("histogramDefect", { n: defect.length })),
-      item("threshold", this.t("histogramThreshold")),
-      item("auto", this.t("histogramAuto")),
-      item("selected", this.t("histogramSelected")),
+      legendItem("normal", this.t("histogramNormal", { n: normal.length })),
+      legendItem("defect", this.t("histogramDefect", { n: defect.length })),
+      legendItem("threshold", this.t("histogramThreshold")),
+      legendItem("auto", this.t("histogramAuto")),
+      legendItem("selected", this.t("histogramSelected")),
     );
   }
 
@@ -952,14 +780,13 @@ export class App {
       selected: selected.score,
       fence,
     });
-    const item = (cls: string, text: string) => h("span", { class: "item" }, h("span", { class: `swatch ${cls}` }), text);
     this.refs.histogramLegend.replaceChildren(
-      item("normal", this.t("trainHistogramKept", { n: scores.length })),
-      ...(excluded.length > 0 ? [item("defect", this.t("trainHistogramExcluded", { n: excluded.length }))] : []),
-      ...(fence !== null ? [item("fence", this.t("trainFence"))] : []),
-      item("threshold", this.t("histogramThreshold")),
-      item("auto", this.t("histogramAuto")),
-      item("selected", this.t("histogramSelected")),
+      legendItem("normal", this.t("trainHistogramKept", { n: scores.length })),
+      ...(excluded.length > 0 ? [legendItem("defect", this.t("trainHistogramExcluded", { n: excluded.length }))] : []),
+      ...(fence !== null ? [legendItem("fence", this.t("trainFence"))] : []),
+      legendItem("threshold", this.t("histogramThreshold")),
+      legendItem("auto", this.t("histogramAuto")),
+      legendItem("selected", this.t("histogramSelected")),
     );
   }
 
@@ -1003,6 +830,11 @@ export class App {
 
   private methodName(id: string): string {
     return localize(this.methods.find((m) => m.id === id)?.name ?? { en: id }, this.lang);
+  }
+
+  /** "a, b (2/3)" with the methods' names. */
+  private methodList(ids: string[], of: number): string {
+    return methodList(this.t, ids, of, (id) => this.methodName(id));
   }
 
   /**
@@ -1058,38 +890,14 @@ export class App {
     return files;
   }
 
-  /**
-   * Asks to compare all methods (or shows its progress) when a check needs them:
-   * before any result with `analysed` < 2, else as a note above a partial tally.
-   */
+  /** The ask to compare every method, or the note above a partial tally. */
   private needCompare(analysed: number): HTMLElement {
-    const total = this.methods.length;
-    return h(
-      "li",
-      { class: `need-compare${analysed >= 2 ? " partial" : ""}` },
-      h(
-        "span",
-        { class: "muted" },
-        analysed >= 2 ? this.t("consensusPartial", { n: analysed, total }) : this.t("consensusNeedCompare"),
-      ),
-      this.compareProgress
-        ? h("span", { class: "progress" }, this.compareProgress)
-        : h(
-            "button",
-            { class: analysed >= 2 ? "link" : "action", onclick: () => void this.compareAll() },
-            this.t(analysed >= 2 ? "consensusRunRest" : "consensusRunCompare"),
-          ),
-    );
+    return needCompare(this.t, analysed, this.methods.length, this.compareProgress, () => void this.compareAll());
   }
 
   /** The partial-tally note to put above a check's rows, if some methods are not analysed yet. */
   private partialNote(analysed: number): HTMLElement[] {
     return analysed < this.methods.length ? [this.needCompare(analysed)] : [];
-  }
-
-  /** "Methods: a, b, c" as a metrics value, with the count. */
-  private methodList(ids: string[], of: number): string {
-    return ids.length === 0 ? `${this.t("none")} (0/${of})` : `${ids.map((id) => this.methodName(id)).join(this.t("listSeparator"))} (${ids.length}/${of})`;
   }
 
   private renderListTabs() {
@@ -1111,9 +919,19 @@ export class App {
     if (mode === this.listMode) return;
     this.listMode = mode;
     // Start the checks at the most suspicious image.
-    if (mode === "train") this.trainSel = null;
+    if (mode === "train") {
+      this.trainSel = null;
+      // Opening the tab again tries the images again after a failure.
+      this.trainFailed = null;
+    }
     if (mode === "labels") this.labelSel = null;
     this.update();
+  }
+
+  /** The list's legend line and its three column headings. */
+  private listHeader(legend: Node | string, extra: Node[], columns: [MessageKey, MessageKey, MessageKey]) {
+    this.refs.listLegend.replaceChildren(...extra, legend, ...this.exclusionNote());
+    this.refs.listHead.replaceChildren(...columns.map((k) => h("span", {}, this.t(k))));
   }
 
   private get trainKey(): string {
@@ -1123,12 +941,14 @@ export class App {
   /** Fetch the training images for the check (once per dataset and options). */
   private async loadTrainImages(): Promise<void> {
     const key = this.trainKey;
-    if (this.trainImages?.key === key || this.trainLoading === key) return;
+    if (this.trainImages?.key === key || this.trainLoading === key || this.trainFailed === key) return;
     this.trainLoading = key;
     try {
       const images = await this.engine.trainImages(this.dataset.path, this.options);
       if (this.trainKey === key) this.trainImages = { key, images };
     } catch (e) {
+      // Redrawing would ask again at once, and again: remember the failure instead.
+      this.trainFailed = key;
       if (this.trainKey === key) this.setError(e);
     } finally {
       if (this.trainLoading === key) this.trainLoading = null;
@@ -1140,7 +960,8 @@ export class App {
   private updateTraining(s: Session) {
     const fit = s.result.fit;
     const imgs = this.trainImages?.key === this.trainKey ? this.trainImages.images : null;
-    const scopeButton = (scope: "method" | "all", label: string) =>
+    const all = this.trainScope === "all";
+    const scopeButton = (scope: "method" | "all", label: MessageKey) =>
       h(
         "button",
         {
@@ -1148,31 +969,21 @@ export class App {
           "aria-pressed": this.trainScope === scope ? "true" : "false",
           onclick: () => ((this.trainScope = scope), (this.trainSel = null), this.update()),
         },
-        label,
+        this.t(label),
       );
-    const consensus = this.trainScope === "all" ? this.consensusSessions() : null;
-    this.refs.listLegend.replaceChildren(
-      h(
-        "span",
-        { class: "scope-switch" },
-        scopeButton("method", this.t("trainScopeMethod")),
-        scopeButton("all", this.t("trainScopeAll")),
-      ),
-      this.t(this.trainScope === "all" ? "trainLegendAll" : "trainLegend") +
-        (fit.calibration.strategy === "in_sample" ? ` ${this.t("trainInSample")}` : ""),
-      ...[this.exclusionNote()].filter((x): x is HTMLElement => x !== null),
-    );
-    this.refs.listHead.replaceChildren(
-      h("span", {}, this.t("imageHeader")),
-      h("span", {}, this.t(this.trainScope === "all" ? "consensusVotesHeader" : "trainScoreHeader")),
-      h("span", {}, this.t("trainCheckHeader")),
+    const consensus = all ? this.consensusSessions() : null;
+    this.listHeader(
+      this.t(all ? "trainLegendAll" : "trainLegend") + (fit.calibration.strategy === "in_sample" ? ` ${this.t("trainInSample")}` : ""),
+      [h("span", { class: "scope-switch" }, scopeButton("method", "trainScopeMethod"), scopeButton("all", "trainScopeAll"))],
+      ["imageHeader", all ? "consensusVotesHeader" : "trainScoreHeader", "trainCheckHeader"],
     );
     const byName = new Map((imgs ?? []).map((im) => [im.image, im]));
     // An older engine sends no names: then the maps follow the training images' order.
     const names = fit.train_names ?? (imgs && imgs.length === s.trainingCount ? imgs.map((im) => im.image) : null);
     if (!imgs || !names || ![...names, ...fit.excluded].every((n) => byName.has(n))) {
       this.drawScores(-1);
-      this.refs.images.replaceChildren(h("li", { class: "muted" }, this.t("trainLoading")));
+      const failed = this.trainFailed === this.trainKey;
+      this.refs.images.replaceChildren(h("li", { class: "muted" }, this.t(failed ? "trainLoadFailed" : "trainLoading")));
       void this.loadTrainImages();
       return;
     }
@@ -1189,16 +1000,26 @@ export class App {
     if (!consensus || votes) this.trainSel = sel;
     const row = rows.find((r) => r.image === sel)!;
     this.drawTrainingScores(s, scores, fence, row);
+    const select = (image: string) => () => ((this.trainSel = image), this.update());
     if (consensus && !votes) this.refs.images.replaceChildren(this.needCompare(consensus.analysed));
     else if (votes && consensus)
       this.refs.images.replaceChildren(
         ...this.partialNote(consensus.analysed),
-        ...votes.map((v) => h("li", {}, this.votesItem(v))),
+        ...votes.map((v) =>
+          h("li", {}, votesItem(this.t, v, this.methodList(v.flaggedBy, v.voters), v.image === this.trainSel, select(v.image))),
+        ),
       );
-    else this.refs.images.replaceChildren(...rows.map((r) => h("li", {}, this.trainingItem(s, r))));
+    else
+      this.refs.images.replaceChildren(
+        ...rows.map((r) => h("li", {}, trainingItem(this.t, r, s.threshold, r.image === this.trainSel, select(r.image)))),
+      );
     const vote = votes?.find((v) => v.image === row.image) ?? null;
+    this.renderTrainingView(s, row, byName.get(row.image)!, sel);
+    this.renderTrainingMetrics(s, row, fence, vote);
+  }
 
-    const img = byName.get(row.image)!;
+  /** The training image `row` in the views: its held-out map and what the current threshold finds. */
+  private renderTrainingView(s: Session, row: TrainingRow, img: TrainImage, sel: string) {
     const map = s.trainingMap(row.index, row.excluded);
     const j = s.judgeTraining(row.index, row.excluded);
     this.refs.viewTitle.replaceChildren(
@@ -1213,9 +1034,12 @@ export class App {
       drawInput(this.refs.views.input, input, aspect);
       drawDetected(this.refs.views.detected, input, j.mask, j.bboxes, null, aspect);
     });
+  }
 
-    const dl = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
-    const exclusions = fit.excluded;
+  /** The facts about training image `row`, and the button that leaves it out (or puts it back). */
+  private renderTrainingMetrics(s: Session, row: TrainingRow, fence: number | null, vote: TrainingVotes | null) {
+    const j = s.judgeTraining(row.index, row.excluded);
+    const exclusions = s.result.fit.excluded;
     const toggle = h(
       "button",
       {
@@ -1225,23 +1049,24 @@ export class App {
       },
       this.t(row.excluded ? "trainRestore" : "trainExclude"),
     );
+    const setsAuto = s.setsAutoThreshold(row.index);
     const facts = row.excluded
-      ? [...dl(this.t("trainState"), this.t("trainExcludedState"), "muted"), ...dl(this.t("trainScoreHeader"), fmt(row.score))]
+      ? [...metricRow(this.t("trainState"), this.t("trainExcludedState"), "muted"), ...metricRow(this.t("trainScoreHeader"), fmt(row.score))]
       : [
-          ...dl(this.t("trainRank"), `${row.rank} / ${s.trainingCount}`),
-          ...dl(this.t("trainScoreHeader"), fmt(row.score), row.outlier ? "bad" : ""),
-          ...dl(this.t("trainFence"), fmt(fence)),
+          ...metricRow(this.t("trainRank"), `${row.rank} / ${s.trainingCount}`),
+          ...metricRow(this.t("trainScoreHeader"), fmt(row.score), row.outlier ? "bad" : ""),
+          ...metricRow(this.t("trainFence"), fmt(fence)),
           h("dt", { title: this.t("trainSetsAutoHint") }, this.t("trainSetsAuto")),
-          h("dd", { class: s.setsAutoThreshold(row.index) ? "bad" : "" }, this.t(s.setsAutoThreshold(row.index) ? "yes" : "no")),
+          h("dd", { class: setsAuto ? "bad" : "" }, this.t(setsAuto ? "yes" : "no")),
           h("dt", { title: this.t("trainWithoutHint") }, this.t("trainWithout")),
           h("dd", { class: "nowrap" }, this.whatIfValue(s, row.image)),
         ];
     this.refs.metrics.replaceChildren(
-      ...(vote ? dl(this.t("consensusFlaggedBy"), this.methodList(vote.flaggedBy, vote.voters), vote.suspicious ? "bad" : "") : []),
-      ...dl(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
+      ...(vote ? metricRow(this.t("consensusFlaggedBy"), this.methodList(vote.flaggedBy, vote.voters), vote.suspicious ? "bad" : "") : []),
+      ...metricRow(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
       ...facts,
-      ...dl(this.t("maxScore"), fmt(j.maxScore)),
-      ...dl(this.t("defectArea"), `${j.defectArea} px`),
+      ...metricRow(this.t("maxScore"), fmt(j.maxScore)),
+      ...metricRow(this.t("defectArea"), `${j.defectArea} px`),
       h("dd", { class: "full" }, toggle),
     );
   }
@@ -1282,91 +1107,17 @@ export class App {
     this.update();
   }
 
-  private votesItem(v: TrainingVotes): HTMLElement {
-    const chip = v.excluded
-      ? h("span", { class: "chip off", title: this.t("trainExcludedHint") }, this.t("trainExcludedChip"))
-      : v.suspicious
-        ? h("span", { class: "chip warn", title: this.t("consensusSuspiciousHint") }, this.t("trainOutlier"))
-        : h("span", { class: "chip ok" }, "OK");
-    return h(
-      "button",
-      {
-        class: `image-item${v.image === this.trainSel ? " selected" : ""}${v.excluded ? " excluded" : ""}`,
-        title: this.methodList(v.flaggedBy, v.voters),
-        onclick: () => ((this.trainSel = v.image), this.update()),
-      },
-      h("span", { class: "name", title: v.image }, ...breakAfterUnderscores(v.image)),
-      h("span", { class: "score" }, `${v.flaggedBy.length}/${v.voters}`),
-      chip,
-    );
-  }
-
-  private trainingItem(s: Session, r: TrainingRow): HTMLElement {
-    const ng = r.score >= s.threshold;
-    const chip = r.excluded
-      ? h("span", { class: "chip off", title: this.t("trainExcludedHint") }, this.t("trainExcludedChip"))
-      : r.outlier
-        ? h("span", { class: "chip warn", title: this.t("trainOutlierHint") }, this.t("trainOutlier"))
-        : h("span", { class: `chip ${ng ? "ng" : "ok"}` }, ng ? "NG" : "OK");
-    return h(
-      "button",
-      {
-        class: `image-item${r.image === this.trainSel ? " selected" : ""}${r.excluded ? " excluded" : ""}`,
-        onclick: () => ((this.trainSel = r.image), this.update()),
-      },
-      h("span", { class: "name", title: r.image }, ...breakAfterUnderscores(r.image)),
-      h("span", { class: "score" }, fmt(r.score)),
-      chip,
-    );
-  }
-
   private updateTest(s: Session) {
-    this.refs.listLegend.replaceChildren(
-      this.t("listLegend"),
-      ...[this.exclusionNote()].filter((x): x is HTMLElement => x !== null),
-    );
-    this.refs.listHead.replaceChildren(
-      h("span", {}, this.t("imageHeader")),
-      h("span", {}, this.t("verdictHeader")),
-      h("span", {}, this.t("outcomeHeader")),
-    );
+    this.listHeader(this.t("listLegend"), [], ["imageHeader", "verdictHeader", "outcomeHeader"]);
     const all = s.evaluateAll();
-    const ev = all[this.imageIdx];
-
-    // Image list with verdicts.
     this.refs.images.replaceChildren(
-      ...all.map((e, i) => {
-        const o = outcome(e.image.expected, e.judgement.label);
-        const good = o !== null && isCorrect(o);
-        return h(
-          "li",
-          {},
-          h(
-            "button",
-            { class: `image-item${i === this.imageIdx ? " selected" : ""}`, onclick: () => ((this.imageIdx = i), this.update()) },
-            h("span", { class: "name", title: e.image.image }, ...breakAfterUnderscores(e.image.image)),
-            h(
-              "span",
-              { class: `chip ${e.judgement.label.toLowerCase()}`, title: `${this.t("verdictHeader")}: ${e.judgement.label}` },
-              e.judgement.label,
-            ),
-            o === null
-              ? h("span", { class: "outcome muted" }, this.t("noLabel"))
-              : h(
-                  "span",
-                  { class: `outcome ${good ? "ok" : "ng"}`, title: `${this.t(OUTCOME_KEYS[o])} (${this.t("expected")}: ${e.image.expected})` },
-                  good ? `✓ ${this.t("outcomeCorrect")}` : `✗ ${this.t(OUTCOME_KEYS[o])}`,
-                ),
-          ),
-        );
-      }),
+      ...all.map((e, i) => h("li", {}, testItem(this.t, e, i === this.imageIdx, () => ((this.imageIdx = i), this.update())))),
     );
-
-    this.renderTestView(s, ev);
+    this.renderTestView(s, all[this.imageIdx]);
   }
 
   /** The three views and the metrics of test image `ev` (plus `extra` metric rows on top). */
-  private renderTestView(s: Session, ev: ReturnType<Session["evaluateAll"]>[number], extra: Node[] = []) {
+  private renderTestView(s: Session, ev: ImageEvaluation, extra: Node[] = []) {
     const { width, height } = s.result.fit;
     this.refs.viewTitle.replaceChildren(
       `${this.t("viewPanel")} — ${ev.image.image}`,
@@ -1385,31 +1136,22 @@ export class App {
 
     // Metrics for the selected image.
     const j = ev.judgement;
-    const row = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
     this.refs.metrics.replaceChildren(
       ...extra,
-      ...row(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
-      ...row(this.t("expected"), ev.image.expected ?? this.t("na")),
-      ...row(this.t("maxScore"), fmt(j.maxScore)),
-      ...row(this.t("defectArea"), `${j.defectArea} px`),
-      ...row(this.t("regions"), String(j.bboxes.length)),
-      ...row(this.t("iou"), fmt(ev.iou)),
-      ...row(this.t("inference"), fmt(ev.image.inference_ms, 1, " ms")),
-      ...row(this.t("fitTime"), fmt(s.result.fit.fit_ms, 1, " ms")),
+      ...metricRow(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
+      ...metricRow(this.t("expected"), ev.image.expected ?? this.t("na")),
+      ...metricRow(this.t("maxScore"), fmt(j.maxScore)),
+      ...metricRow(this.t("defectArea"), `${j.defectArea} px`),
+      ...metricRow(this.t("regions"), String(j.bboxes.length)),
+      ...metricRow(this.t("iou"), fmt(ev.iou)),
+      ...metricRow(this.t("inference"), fmt(ev.image.inference_ms, 1, " ms")),
+      ...metricRow(this.t("fitTime"), fmt(s.result.fit.fit_ms, 1, " ms")),
     );
   }
 
   /** Labelled test images ranked by how many trusted methods judge them against their label. */
   private updateLabels(s: Session) {
-    this.refs.listLegend.replaceChildren(
-      this.t("labelLegend"),
-      ...[this.exclusionNote()].filter((x): x is HTMLElement => x !== null),
-    );
-    this.refs.listHead.replaceChildren(
-      h("span", {}, this.t("imageHeader")),
-      h("span", {}, this.t("labelHeader")),
-      h("span", {}, this.t("consensusVotesHeader")),
-    );
+    this.listHeader(this.t("labelLegend"), [], ["imageHeader", "labelHeader", "consensusVotesHeader"]);
     const all = s.evaluateAll();
     const { analysed, trusted } = this.consensusSessions();
     let votes: LabelVotes[] = [];
@@ -1431,48 +1173,28 @@ export class App {
         h(
           "li",
           {},
-          h(
-            "button",
-            {
-              class: `image-item${v.index === this.labelSel ? " selected" : ""}`,
-              title: this.methodList(v.against, v.voters),
-              onclick: () => ((this.labelSel = v.index), this.update()),
-            },
-            h("span", { class: "name", title: v.image }, ...breakAfterUnderscores(v.image)),
-            h("span", { class: `chip ${v.expected.toLowerCase()}`, title: `${this.t("expected")}: ${v.expected}` }, v.expected),
-            v.suspicious
-              ? h("span", { class: "chip warn", title: this.t("labelSuspiciousHint") }, `${this.t("trainOutlier")} ${v.against.length}/${v.voters}`)
-              : h("span", { class: "outcome muted" }, `${v.against.length}/${v.voters}`),
-          ),
+          labelItem(this.t, v, this.methodList(v.against, v.voters), v.index === this.labelSel, () => ((this.labelSel = v.index), this.update())),
         ),
       ),
     );
     const v = votes.find((x) => x.index === this.labelSel)!;
-    const row = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
     this.renderTestView(s, all[v.index], [
-      ...row(this.t("labelAgainst"), this.methodList(v.against, v.voters), v.suspicious ? "bad" : ""),
-      ...(v.suspicious ? row(this.t("labelReason"), this.t(v.expected === "NG" ? "labelReasonNg" : "labelReasonOk")) : []),
+      ...metricRow(this.t("labelAgainst"), this.methodList(v.against, v.voters), v.suspicious ? "bad" : ""),
+      ...(v.suspicious ? metricRow(this.t("labelReason"), this.t(v.expected === "NG" ? "labelReasonNg" : "labelReasonOk")) : []),
     ]);
   }
 
-  /** A rate with its 95% interval underneath, small. */
-  private withCi(value: string, ci: readonly [number, number] | null): Node {
-    if (ci === null) return document.createTextNode(value);
-    return h("span", {}, value, h("span", { class: "ci", title: this.t("ciHint") }, `${this.t("ciLabel")} ${ciRange(ci)}`));
-  }
-
   private renderSummary(s: Session) {
-    const row = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
     const sum = s.summary();
     this.refs.summary.replaceChildren(
-      ...row(
+      ...metricRow(
         this.t("accuracy"),
-        this.withCi(sum.accuracy === null ? this.t("na") : `${pct(sum.accuracy)} (${sum.correct}/${sum.labelled})`, sum.accuracyCi),
+        withCi(this.t, sum.accuracy === null ? this.t("na") : `${pct(sum.accuracy)} (${sum.correct}/${sum.labelled})`, sum.accuracyCi),
       ),
-      ...row(this.t("recall"), this.withCi(pct(sum.recall), sum.recallCi), "good"),
-      ...row(this.t("fpr"), this.withCi(pct(sum.fpr), sum.fprCi), "bad"),
-      ...row(this.t("meanIou"), fmt(sum.meanIou)),
-      ...row(this.t("pixelAuroc"), fmt(s.result.pixel_auroc ?? null)),
+      ...metricRow(this.t("recall"), withCi(this.t, pct(sum.recall), sum.recallCi), "good"),
+      ...metricRow(this.t("fpr"), withCi(this.t, pct(sum.fpr), sum.fprCi), "bad"),
+      ...metricRow(this.t("meanIou"), fmt(sum.meanIou)),
+      ...metricRow(this.t("pixelAuroc"), fmt(s.result.pixel_auroc ?? null)),
     );
   }
 
@@ -1488,151 +1210,61 @@ export class App {
       h("summary", {}, this.t("exportPanel")),
       h("p", { class: "hint", title: this.t("exportHint") }, this.t("exportHintShort"), h("span", { class: "info" }, " ⓘ")),
       h("label", { class: "check" }, exportImages, " ", this.t("exportWithImages")),
-      h("div", { class: "export-actions" }, this.refs!.exportButton, this.refs!.revealButton),
+      h("div", { class: "export-actions" }, this.refs.exportButton, this.refs.revealButton),
     ) as HTMLDetailsElement;
     details.open = localStorage.getItem(EXPORT_OPEN_KEY) === "1";
     details.addEventListener("toggle", () => localStorage.setItem(EXPORT_OPEN_KEY, details.open ? "1" : "0"));
     // The status stays visible with the section folded, so a finished export is never missed.
-    return h("div", {}, details, this.refs!.exportStatus);
+    return h("div", {}, details, this.refs.exportStatus);
   }
 
-  /** The method to use (accurate first, then fast), with a button to switch to it. */
-  private recommendation(rows: CompareRow[], missing: number, name: (id: string) => string): HTMLElement[] {
-    const rec = recommend(rows);
-    if (!rec) return [];
-    const row = rows.find((r) => r.method === rec.method)!;
-    const others = rec.contenders.filter((m) => m !== rec.method);
-    const list = others.map(name).join("、");
-    const why = {
-      clear: () => this.t("recommendClear"),
-      fastest: () => this.t("recommendTiedFastest", { others: list }),
-      accurate: () => this.t("recommendTiedAccurate", { others: list }),
-      faster: () => this.t("recommendFaster", { best: name(rec.mostAccurate), others: list, times: rec.speedup.toFixed(1) }),
-    }[rec.reason]();
-    return [
-      h(
-        "div",
-        { class: "recommend" },
-        h(
-          "p",
-          {},
-          h("strong", {}, `${this.t("recommendLabel")}: ${name(rec.method)}`),
-          ` — ${this.t("colAccuracy")} ${pct(row.accuracy)} (${this.t("ciLabel")} ${ciRange(row.ci.accuracy)})、${this.t("inferShort")} ${fmt(row.inferMs, 1, " ms")}`,
-        ),
-        h("p", { class: "hint" }, why, missing > 0 ? ` ${this.t("recommendPartial", { n: missing })}` : ""),
-        rec.method === this.methodId
-          ? h("span", { class: "muted" }, this.t("recommendInUse"))
-          : h("button", { class: "small", onclick: () => this.selectMethod(rec.method) }, this.t("recommendUse")),
-      ),
-    ];
+  /** The settings search's outcome, if it was for this dataset and these exclusions. */
+  private searchView(name: (id: string) => string): HTMLElement[] {
+    const s = this.search;
+    if (!s || s.dataset !== this.dataset.path || s.exclude !== this.exclusions.join("\u0001")) return [];
+    const stale = scaleMinArea(s.minArea, s.size, this.size) !== this.minArea || s.allowedFpr !== this.allowedFpr;
+    return searchResult(
+      this.t,
+      { results: s.results, errors: s.errors, stale },
+      { setting: { size: this.size, preprocess: this.preprocess }, method: this.methodId },
+      name,
+      (pick) => this.applySetting(pick),
+    );
   }
 
   private renderCompare() {
     if (!this.refs || this.datasets.length === 0) return;
     const rows = this.compareRows();
     const missing = this.methods.length - rows.length;
-    const name = (id: string) => localize(this.methods.find((m) => m.id === id)?.name ?? { en: id }, this.lang);
-    const controls = h("div", { class: "compare-controls" });
-    if (this.compareProgress) controls.append(h("span", { class: "progress" }, this.compareProgress));
-    else if (missing > 0)
-      controls.append(
-        h(
-          "button",
-          { class: "action", onclick: () => void this.compareAll() },
-          rows.length === 0 ? this.t("compareRun") : this.t("compareRunMissing", { n: missing }),
-        ),
-      );
-    if (this.searchProgress)
-      controls.append(
-        h("span", { class: "progress" }, this.searchProgress),
-        h("button", { class: "small", onclick: () => (this.cancelSearch(), this.renderCompare()) }, this.t("searchCancel")),
-      );
-    else if (!this.compareProgress)
-      controls.append(
-        h("button", { class: "small", title: this.t("searchHint"), onclick: () => void this.searchSettings() }, this.t("searchRun")),
-      );
-    if (this.compareErrors.length > 0)
-      controls.append(h("span", { class: "error-text" }, this.t("compareErrors", { methods: this.compareErrors.join(", ") })));
+    const name = (id: string) => this.methodName(id);
+    const controls = compareControls(this.t, {
+      compareProgress: this.compareProgress,
+      missing,
+      analysed: rows.length,
+      searchProgress: this.searchProgress,
+      errors: this.compareErrors,
+      onCompare: () => void this.compareAll(),
+      onSearch: () => void this.searchSettings(),
+      onCancelSearch: () => (this.cancelSearch(), this.renderCompare()),
+    });
     const searched = this.searchView(name);
-
     if (rows.length === 0) {
       this.refs.compare.replaceChildren(controls, ...searched, h("p", { class: "muted" }, this.t("compareEmpty")));
       return;
     }
-    const cols: [SortKey, MessageKey, (r: CompareRow) => string][] = [
-      ["imageAuroc", "colAuroc", (r) => fmt(r.imageAuroc)],
-      ["pixelAuroc", "colPixelAuroc", (r) => fmt(r.pixelAuroc)],
-      ["accuracy", "colAccuracy", (r) => pct(r.accuracy)],
-      ["recall", "colRecall", (r) => pct(r.recall)],
-      ["fpr", "colFpr", (r) => pct(r.fpr)],
-      ["meanIou", "colIou", (r) => fmt(r.meanIou)],
-      ["autoThreshold", "autoThrShort", (r) => fmt(r.autoThreshold)],
-      ["fitMs", "fitShort", (r) => fmt(r.fitMs, 0, " ms")],
-      ["inferMs", "inferShort", (r) => fmt(r.inferMs, 1, " ms")],
-    ];
-    const sortBy = (key: SortKey) => {
-      const lowerIsBetter = key === "fpr" || key === "fitMs" || key === "inferMs";
-      const dir: SortDir =
-        this.compareSort.key === key ? (this.compareSort.dir === "asc" ? "desc" : "asc") : lowerIsBetter ? "asc" : "desc";
-      this.compareSort = { key, dir };
-      this.renderCompare();
-    };
-    const arrow = (key: SortKey) => (this.compareSort.key === key ? (this.compareSort.dir === "asc" ? " ▲" : " ▼") : "");
-    const ties = indistinguishableFromBest(rows, this.compareSort.key);
-    const table = h(
-      "table",
-      { class: "compare-table" },
-      h(
-        "thead",
-        {},
-        h(
-          "tr",
-          {},
-          h("th", {}, this.t("method")),
-          ...cols.map(([key, label]) => h("th", { class: "sortable", onclick: () => sortBy(key) }, this.t(label) + arrow(key))),
-        ),
-      ),
-      h(
-        "tbody",
-        {},
-        ...rows.map((r) =>
-          h(
-            "tr",
-            {
-              class: [r.method === this.methodId ? "selected" : "", ties.has(r.method) ? "tie-best" : ""].join(" ").trim(),
-              title: ties.has(r.method) ? this.t("compareTieHint") : "",
-              onclick: () => this.selectMethod(r.method),
-            },
-            h("td", {}, name(r.method)),
-            ...cols.map(([key, , cell]) => {
-              const ci = key === "accuracy" || key === "recall" || key === "fpr" ? r.ci[key] : null;
-              return h("td", { class: "num" }, cell(r), ci ? h("span", { class: "ci" }, ciRange(ci)) : "");
-            }),
-          ),
-        ),
-      ),
-    );
-    // The top method is among `ties` itself: the others are what the test images cannot tell apart from it.
-    const note =
-      ties.size === 0
-        ? h("p", { class: "hint tie-note" }, this.t("compareCiNote"))
-        : h(
-            "p",
-            { class: "hint tie-note" },
-            h("span", { class: "tie-swatch" }),
-            ties.size > 1 ? this.t("compareTieNote", { n: ties.size - 1 }) : this.t("compareTieNone"),
-          );
     this.refs.compare.replaceChildren(
       controls,
       ...searched,
-      ...this.recommendation(rows, missing, name),
-      h("div", { class: "table-wrap" }, table),
-      note,
+      ...recommendation(this.t, rows, missing, this.methodId, name, (m) => this.selectMethod(m)),
+      ...compareTable(
+        this.t,
+        rows,
+        this.compareSort,
+        this.methodId,
+        name,
+        (key) => ((this.compareSort = nextSort(this.compareSort, key)), this.renderCompare()),
+        (m) => this.selectMethod(m),
+      ),
     );
   }
-}
-
-/** A file name with line-break opportunities after each "_" (ng_missing_pad_00.png wraps at a word). */
-function breakAfterUnderscores(name: string): (string | HTMLElement)[] {
-  return name.split(/(?<=_)/).flatMap((part, i) => (i === 0 ? [part] : [h("wbr", {}), part]));
 }

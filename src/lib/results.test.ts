@@ -82,6 +82,11 @@ describe("ResultStore", () => {
     expect(progress).toEqual(["0/3 a", "1/3 b", "2/3 c", "3/3 "]);
   });
 
+  it("analyzes many without a progress or cancel callback", async () => {
+    const out = await new ResultStore(engine()).analyzeMany(["a", "b"], "/d", o(64));
+    expect(out.results.map((r) => r.fit.method)).toEqual(["a", "b"]);
+  });
+
   it("stops a batch when cancelled", async () => {
     const store = new ResultStore(engine());
     let calls = 0;

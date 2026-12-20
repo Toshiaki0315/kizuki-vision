@@ -137,6 +137,7 @@
   "trainOutlier": "Check",
   "trainOutlierHint": "Scores far above the other training images",
   "trainLoading": "Loading training images…",
+  "trainLoadFailed": "Could not load the training images.",
   "trainViewNote": "(scored by a model trained without this image)",
   "trainRank": "Score rank",
   "trainFence": "Outlier line",

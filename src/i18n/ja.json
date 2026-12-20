@@ -137,6 +137,7 @@
   "trainOutlier": "要確認",
   "trainOutlierHint": "他の学習画像よりスコアが飛び抜けて高い画像です",
   "trainLoading": "学習画像を読み込み中…",
+  "trainLoadFailed": "学習画像を読み込めませんでした。",
   "trainViewNote": "(この画像を除いて学習したモデルで採点)",
   "trainRank": "スコアの順位",
   "trainFence": "外れ値の線",

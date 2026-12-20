@@ -146,6 +146,12 @@ describe("comparisonTable", () => {
     ci: { accuracy: [0.5958, 0.9821], recall: [0.7225, 1], fpr: null },
   };
 
+  it("leaves the interval cells blank (null) without labelled images", () => {
+    const [, line] = comparisonTable([{ ...row, ci: { accuracy: null, recall: null, fpr: [0.01, 0.2] } }], (id) => id, tr);
+    expect(line.slice(5, 7)).toEqual([null, null]);
+    expect(line.slice(8, 10)).toEqual([null, null]);
+  });
+
   it("has a header and one row per method with its display name", () => {
     const [head, line] = comparisonTable([row], (id) => `name:${id}`, tr);
     expect(head).toEqual([

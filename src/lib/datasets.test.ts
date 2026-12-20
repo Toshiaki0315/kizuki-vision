@@ -90,6 +90,15 @@ describe("DatasetCatalog", () => {
     expect(readSavedFolders(storage)).toEqual(["/x/Mine"]);
   });
 
+  it("keeps the samples and unknown paths when asked to remove them", async () => {
+    const storage = memory();
+    const cat = new DatasetCatalog(engine(), storage);
+    await cat.load("/repo/samples");
+    cat.remove("/repo/samples/S1");
+    cat.remove("/nowhere");
+    expect(cat.entries.map((e) => e.info.path)).toEqual(["/repo/samples/S1"]);
+  });
+
   it("propagates open errors and keeps state unchanged", async () => {
     const storage = memory();
     const cat = new DatasetCatalog(engine(), storage);

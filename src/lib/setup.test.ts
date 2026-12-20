@@ -37,6 +37,10 @@ describe("describeSetup", () => {
     expect(d.reason).toContain("3.10");
   });
 
+  it("puts a question mark for a version the check could not read", () => {
+    expect(text({ ...base, problem: "python_too_old" }).reason).toBe(t("ja", "setupTooOld", { version: "?", min: "?" }));
+  });
+
   it("shows the error output when the check itself failed", () => {
     const d = text({ ...base, problem: "check_failed", detail: "Traceback: boom" });
     expect(d.detail).toBe("Traceback: boom");
@@ -56,5 +60,6 @@ describe("describeSetup", () => {
     expect(d.reason).toContain("入れ直してください");
     expect(d.command).toBeNull();
     expect(d.detail).toBe("boom");
+    expect(text({ ...base, bundled: true, detail: "" }).detail).toBeNull();
   });
 });

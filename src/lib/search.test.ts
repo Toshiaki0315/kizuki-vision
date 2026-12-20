@@ -70,6 +70,11 @@ describe("picking the setting", () => {
 });
 
 describe("runPool", () => {
+  it("runs everything without a progress or cancel callback", async () => {
+    const out = await runPool([1, 2, 3], 2, async (n) => n * 2);
+    expect(out).toEqual({ results: [2, 4, 6], errors: [], cancelled: false });
+  });
+
   it("runs every task, a few at a time, and collects failures", async () => {
     let running = 0;
     let most = 0;

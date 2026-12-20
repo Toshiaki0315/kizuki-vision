@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import parity from "./__fixtures__/parity.json";
 import {
   autoThreshold,
@@ -178,6 +178,7 @@ describe("regionScore matches the threshold search it replaces", () => {
     const maps = Array.from({ length: 100 }, (_, i) => randomMap(i + 1, 128, 96, 65535));
     const t0 = performance.now();
     autoThreshold(maps, 80);
-    expect(performance.now() - t0).toBeLessThan(150);
+    // Coverage instrumentation slows this loop down several times.
+    expect(performance.now() - t0).toBeLessThan(inject("coverage") ? 1500 : 150);
   });
 });

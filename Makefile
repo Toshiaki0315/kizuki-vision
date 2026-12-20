@@ -1,4 +1,4 @@
-.PHONY: dev app dmg engine-bundle test test-py test-ts test-rs lint setup-py samples screws compare check-licenses
+.PHONY: dev app dmg engine-bundle test test-py test-ts coverage-ts test-rs lint setup-py samples screws compare check-licenses
 
 APP_BUNDLE := src-tauri/target/release/bundle/macos/Kizuki-Vision.app
 DMG_DIR := src-tauri/target/release/bundle/dmg
@@ -50,6 +50,10 @@ compare:
 
 test-ts:
 	npm test
+
+# TS coverage; fails below 90% (thresholds in vite.config.ts). HTML report in coverage/.
+coverage-ts:
+	npm run coverage
 
 test-rs:
 	cd src-tauri && cargo test

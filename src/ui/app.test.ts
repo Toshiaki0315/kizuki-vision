@@ -14,6 +14,7 @@ vi.mock("./draw", async (importOriginal) => ({
 }));
 
 const { App } = await import("./app");
+const { t } = await import("../lib/i18n");
 
 // --- synthetic analyses --------------------------------------------------------
 
@@ -119,9 +120,11 @@ async function settle() {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function button(text: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
-  if (!found) throw new Error(`No button "${text}"`);
+function button(text: string): HTMLButtonElement;
+function button(text: string, required: false): HTMLButtonElement | null;
+function button(text: string, required = true): HTMLButtonElement | null {
+  const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text) ?? null;
+  if (!found && required) throw new Error(`No button "${text}"`);
   return found;
 }
 
@@ -144,13 +147,28 @@ function metrics(): Record<string, string> {
   return out;
 }
 
-async function startApp(pickFolder: () => Promise<string | null> = async () => null) {
+type FakeEngine = ReturnType<typeof fakeEngine>;
+
+async function startApp(
+  pickFolder: () => Promise<string | null> = async () => null,
+  /** Changes the fake engine before the app starts. */
+  tweak: (engine: FakeEngine) => void = () => {},
+) {
   const engine = fakeEngine();
+  tweak(engine);
   const host = document.createElement("div");
   document.body.replaceChildren(host);
   await new App(host, engine as unknown as Engine, pickFolder).start();
   await settle();
   return engine;
+}
+
+/** Pick `value` in the select labelled `label`. */
+async function choose(label: string, value: string) {
+  const select = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  select.value = value;
+  select.dispatchEvent(new Event("change"));
+  await settle();
 }
 
 /** Storage in memory (newer Node versions shadow jsdom's localStorage with an unusable one). */
@@ -479,5 +497,279 @@ describe("App", () => {
     expect(engine.analyzeAll.mock.calls.length - before).toBeLessThan(23);
     expect(document.querySelector(".search-result")).toBeNull();
     expect(document.body.textContent).toContain("最適な設定を探す");
+  });
+});
+
+/** Analyses where `fast` methods (and the 96 px setting) infer faster, as accurately. */
+function speeds(fast: string[]) {
+  return (engine: FakeEngine) => {
+    const plain = engine.analyzeAll.getMockImplementation()!;
+    engine.analyzeAll.mockImplementation(async (method, dataset, opts) => {
+      const r = await plain(method, dataset, opts);
+      const ms = (fast.includes(method) ? 0.5 : 1) * (opts.size === 96 ? 0.2 : 1);
+      return { ...r, images: r.images.map((im) => ({ ...im, inference_ms: ms })) };
+    });
+  };
+}
+
+const NOT_READY = {
+  ready: false,
+  problem: "missing_packages" as const,
+  python: ".venv/bin/python",
+  python_version: "3.12.0",
+  min_python: "3.10",
+  missing: ["torch"],
+  detail: "",
+  setup_command: "bash scripts/setup_python.sh",
+};
+
+describe("App around the analysis", () => {
+  it("asks for the Python environment first, copies the command and re-checks", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const engine = await startApp(undefined, (e) => e.environment.mockResolvedValue(NOT_READY));
+    expect(document.body.textContent).toContain("必要なパッケージがインストールされていません: torch");
+    expect(document.querySelector(".setup-command code")?.textContent).toBe("bash scripts/setup_python.sh");
+    await click("コピー");
+    expect(writeText).toHaveBeenCalledWith("bash scripts/setup_python.sh");
+    expect(button("コピーしました")).toBeTruthy();
+
+    await click("もう一度確認");
+    expect(document.body.textContent).toContain("まだ準備ができていません");
+    expect(engine.analyzeAll).not.toHaveBeenCalled();
+
+    await click("English");
+    expect(document.body.textContent).toContain("The Python environment needs to be set up");
+    expect(document.documentElement.lang).toBe("en");
+
+    engine.environment.mockResolvedValue({ ready: true } as never);
+    await click("Check again");
+    expect(engine.analyzeAll).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".setup")).toBeNull();
+  });
+
+  it("switches the language and remembers it", async () => {
+    await startApp();
+    await click("English");
+    expect(localStorage.getItem("kizuki.lang")).toBe("en");
+    expect(button("日本語")).toBeTruthy();
+    expect(document.querySelector(".method-name")?.textContent).toBe("Method padim_lite");
+    await startApp();
+    expect(document.querySelector(".method-name")?.textContent).toBe("Method padim_lite");
+  });
+
+  it("shows the engine's error when starting or analysing fails", async () => {
+    await startApp(undefined, (e) => e.projectRoot.mockRejectedValue("no engine"));
+    expect(document.querySelector(".error")?.textContent).toBe("エンジンのエラー: no engine");
+
+    await startApp(undefined, (e) => e.analyzeAll.mockRejectedValue("fit failed"));
+    const error = document.querySelector<HTMLElement>(".error")!;
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("エンジンのエラー: fit failed");
+  });
+
+  it("opens a folder, analyses it and takes it off the list again", async () => {
+    const added: DatasetInfo = { ...DATASET, name: "追加", path: "/q/追加" };
+    const engine = await startApp(async () => "/q", (e) => e.openFolder.mockResolvedValue([added]));
+    expect(button("一覧から外す", false)).toBeNull(); // a bundled sample cannot be removed
+    await click("フォルダを開く…");
+    expect(engine.openFolder).toHaveBeenCalledWith("/q");
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("padim_lite", added.path, { size: 64, preprocess: "none", exclude: [] });
+    expect(document.querySelector('optgroup[label="追加したフォルダ"] option')?.textContent).toBe("追加");
+    expect(JSON.parse(localStorage.getItem("kizuki.folders")!)).toEqual(["/q"]);
+
+    await click("一覧から外す");
+    expect(document.querySelector('optgroup[label="追加したフォルダ"]')).toBeNull();
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="データセット"]')!.value).toBe(DATASET.path);
+  });
+
+  it("says which folder could not be opened", async () => {
+    localStorage.setItem("kizuki.folders", JSON.stringify(["/gone"]));
+    const engine = await startApp(async () => "/bad", (e) => e.openFolder.mockRejectedValue("not a dataset"));
+    expect(document.querySelector(".notice")?.textContent).toBe("フォルダを開けませんでした: /gone (not a dataset)");
+    await click("フォルダを開く…");
+    expect(document.querySelector(".notice")?.textContent).toBe("フォルダを開けませんでした: /bad (not a dataset)");
+    // Cancelling the picker changes nothing.
+    engine.openFolder.mockClear();
+    await startApp(async () => null);
+    await click("フォルダを開く…");
+    expect(engine.openFolder).not.toHaveBeenCalled();
+  });
+
+  it("re-analyses at another resolution or preprocessing, keeping the min area's real size", async () => {
+    const engine = await startApp();
+    await choose("解析解像度 (長辺)", "128");
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("padim_lite", DATASET.path, { size: 128, preprocess: "none", exclude: [] });
+    expect(localStorage.getItem("kizuki.resolution")).toBe("128");
+    expect(document.body.textContent).toContain("80 px"); // 20 px at 64 is 80 px at 128
+    await choose("前処理", "align");
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("padim_lite", DATASET.path, { size: 128, preprocess: "align", exclude: [] });
+    const calls = engine.analyzeAll.mock.calls.length;
+    await choose("前処理", "align"); // the same again: nothing to do
+    expect(engine.analyzeAll.mock.calls.length).toBe(calls);
+  });
+
+  it("re-judges with the min area slider, the score chart and the ground-truth switch", async () => {
+    await startApp();
+    const area = document.querySelector<HTMLInputElement>('input[type="range"]:not([max="1"])')!;
+    area.value = "40"; // larger than the 36 px spots
+    area.dispatchEvent(new Event("input"));
+    area.dispatchEvent(new Event("change"));
+    await settle();
+    expect(document.body.textContent).toContain("40 px");
+
+    const chart = document.querySelector<HTMLCanvasElement>("canvas.histogram")!;
+    chart.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 100 }) as DOMRect;
+    let captured = false;
+    chart.setPointerCapture = () => void (captured = true);
+    chart.hasPointerCapture = () => captured;
+    chart.dispatchEvent(Object.assign(new MouseEvent("pointerdown", { clientX: 100 }), { pointerId: 1 }));
+    chart.dispatchEvent(Object.assign(new MouseEvent("pointermove", { clientX: 120 }), { pointerId: 1 }));
+    await settle();
+    expect(button("自動閾値に戻す").hidden).toBe(false);
+
+    const gt = [...document.querySelectorAll("label.check")].find((l) => l.textContent?.includes("正解"))!.querySelector("input")!;
+    gt.click();
+    await settle();
+    expect(gt.checked).toBe(false);
+  });
+
+  it("shows where the export went in Finder, and when that fails", async () => {
+    const engine = await startApp(async () => "/out");
+    [...document.querySelectorAll("label")].find((l) => l.textContent?.includes("画像も保存"))!.querySelector("input")!.click();
+    await click("フォルダを選んで書き出す");
+    const folder = await engine.exportCreate.mock.results[0].value;
+    await click("Finder で表示");
+    expect(engine.exportReveal).toHaveBeenCalledWith(folder);
+    engine.exportReveal.mockRejectedValueOnce("gone");
+    await click("Finder で表示");
+    expect(document.querySelector(".export-status")?.textContent).toBe("Finder で表示できませんでした: gone");
+  });
+
+  it("exports the images too", async () => {
+    const engine = await startApp(async () => "/out");
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AAAA");
+    await click("フォルダを選んで書き出す");
+    const files = engine.exportWrite.mock.calls.flatMap((c) => c[1] as { path: string; base64?: string }[]);
+    const pngs = files.filter((f) => f.path.endsWith(".png"));
+    expect(pngs).toHaveLength(TEST.length);
+    expect(pngs.every((f) => f.base64 === "AAAA")).toBe(true);
+  });
+
+  it("names the methods that failed to analyse", async () => {
+    await startApp(undefined, (e) => {
+      const plain = e.analyzeAll.getMockImplementation()!;
+      e.analyzeAll.mockImplementation(async (method, dataset, opts) => {
+        if (method === "pca_patch") throw "out of memory";
+        return plain(method, dataset, opts);
+      });
+    });
+    await click("残り 2 手法を解析");
+    expect(document.querySelector(".compare-controls .error-text")?.textContent).toBe("失敗: 手法 pca_patch (out of memory)");
+  });
+
+  it("recommends a method as accurate but clearly faster, and switches to it", async () => {
+    const engine = await startApp(undefined, speeds(["pca_patch"]));
+    await click("残り 2 手法を解析");
+    const rec = document.querySelector(".recommend")!;
+    expect(rec.textContent).toContain("おすすめ: 手法 pca_patch");
+    expect(rec.textContent).toContain("2.0 倍速い");
+    await click("この手法にする");
+    expect(document.querySelector<HTMLInputElement>('.method input[value="pca_patch"]')!.checked).toBe(true);
+    expect(engine.analyzeAll.mock.calls.filter((c) => c[0] === "pca_patch")).toHaveLength(1); // reused from the comparison
+  });
+
+  it("keeps the most accurate method and setting when the faster ones gain too little", async () => {
+    const engine = await startApp(undefined, (e) => {
+      const plain = e.analyzeAll.getMockImplementation()!;
+      e.analyzeAll.mockImplementation(async (method, dataset, opts) => {
+        const r = await plain(method, dataset, opts);
+        // 1.25x faster: below the 1.5x worth giving up the most accurate one for.
+        const ms = (method === "pca_patch" ? 0.8 : 1) * (opts.size === 96 ? 0.8 : 1);
+        return { ...r, images: r.images.map((im) => ({ ...im, inference_ms: ms })) };
+      });
+    });
+    await click("残り 2 手法を解析");
+    const rec = document.querySelector(".recommend")!;
+    expect(rec.textContent).toContain("おすすめ: 手法 padim_lite");
+    expect(rec.textContent).toContain(t("ja", "recommendTiedAccurate", { others: "手法 patchcore_cnn、手法 pca_patch" }));
+    await click("最適な設定を探す");
+    expect(document.querySelector(".search-result")!.textContent).toContain(t("ja", "searchTiedAccurate", { n: 7 }));
+    expect(engine.analyzeAll).toHaveBeenCalled();
+  });
+
+  it("recommends a faster setting found by the search, notes failures and later changes", async () => {
+    const engine = await startApp(undefined, (e) => {
+      speeds([])(e);
+      const timed = e.analyzeAll.getMockImplementation()!;
+      e.analyzeAll.mockImplementation(async (method, dataset, opts) => {
+        if (method === "pca_patch" && opts.size === 128) throw "too big";
+        return timed(method, dataset, opts);
+      });
+    });
+    await click("最適な設定を探す");
+    const box = () => document.querySelector(".search-result")!;
+    expect(box().textContent).toContain("おすすめ: 96 px・なし");
+    expect(box().textContent).toContain("解析できなかった組み合わせ: 128 px・なし・手法 pca_patch、128 px・位置合わせ (向き・位置をそろえる)・手法 pca_patch");
+    await choose("許容誤検出率", "0");
+    expect(box().textContent).toContain("探したあとで最小欠陥面積か許容誤検出率を変えました");
+    await click("この設定にする");
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("padim_lite", DATASET.path, { size: 96, preprocess: "none", exclude: [] });
+    expect(box().textContent).toContain("今の設定です");
+  });
+
+  it("says when the exact what-if fit fails, and lets it be tried again", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const engine = await startApp(undefined, (e) => e.fit.mockRejectedValueOnce("busy"));
+    await click("学習画像の点検");
+    await click("計算する");
+    expect(metrics()["外したときの自動閾値"]).toContain("計算できませんでした。");
+    expect(error).toHaveBeenCalledWith("busy");
+    await click("計算する");
+    expect(engine.fit).toHaveBeenCalledTimes(2);
+    expect(metrics()["外したときの自動閾値"]).toBe("0.900 → 0.240");
+  });
+
+  it("shows the error when the training images cannot be fetched", async () => {
+    const engine = await startApp(undefined, (e) => e.trainImages.mockRejectedValue("read error"));
+    await click("学習画像の点検");
+    expect(document.querySelector(".error")?.textContent).toBe("エンジンのエラー: read error");
+    expect(rows()).toEqual([]);
+    expect(document.querySelector(".image-list")?.textContent).toBe("学習画像を読み込めませんでした。");
+    // No retrying on every redraw: once, until the tab is opened again.
+    expect(engine.trainImages).toHaveBeenCalledTimes(1);
+    engine.trainImages.mockResolvedValue(TRAIN.map((image) => ({ image, input_png: "" })));
+    await click("評価画像");
+    await click("学習画像の点検");
+    expect(engine.trainImages).toHaveBeenCalledTimes(2);
+    expect(rows()[0]).toBe("ok_5.png | 0.900 | 要確認");
+  });
+
+  it("moves through the rows of both checks", async () => {
+    await startApp();
+    await click("学習画像の点検");
+    const item = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>(".image-list .image-item")].find((b) => b.textContent?.includes(name))!;
+    item("ok_2.png").click();
+    await settle();
+    expect(document.querySelector(".image-item.selected")?.textContent).toContain("ok_2.png");
+    expect(metrics()["自動閾値を決めている"]).toBe("いいえ");
+
+    await click("全手法");
+    await click("全手法で比較する");
+    item("ok_3.png").click();
+    await settle();
+    expect(document.querySelector(".image-item.selected")?.textContent).toContain("ok_3.png");
+
+    await click("ラベルの点検");
+    item("ok_1.png").click();
+    await settle();
+    expect(document.querySelector(".image-item.selected")?.textContent).toContain("ok_1.png");
+    expect(metrics()["判定"]).toBe("OK");
+
+    await click("評価画像");
+    item("ng_1.png").click();
+    await settle();
+    expect(document.querySelector(".image-item.selected")?.textContent).toContain("ng_1.png");
   });
 });

@@ -20,6 +20,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Fails below 90% statements / branches / functions / lines (vite.config.ts).
+      - run: npm run coverage
   rust-tests:
     runs-on: macos-latest
     env:

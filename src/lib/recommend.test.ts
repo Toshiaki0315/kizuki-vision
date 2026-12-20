@@ -54,6 +54,12 @@ describe("recommend", () => {
     expect(recommend([row("a", 8, 10, 1), row("b", 9, 10, 1)])!.method).toBe("b");
   });
 
+  it("ranks a method without an image AUROC below one with it", () => {
+    const tie = [row("none", 180, 200, 1, null), row("some", 180, 200, 1, 0.5), row("none2", 180, 200, 1, null)];
+    expect(recommend(tie)).toMatchObject({ method: "some", mostAccurate: "some" });
+    expect(recommend([row("x", 180, 200, 0), row("y", 180, 200, 0)])).toMatchObject({ method: "x", speedup: 1 });
+  });
+
   it("needs two methods with labelled test images", () => {
     expect(recommend([row("a", 9, 10, 1)])).toBeNull();
     expect(recommend([row("a", 0, 0, 1), row("b", 0, 0, 1)])).toBeNull();
