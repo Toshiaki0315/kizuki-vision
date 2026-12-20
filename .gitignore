@@ -37,4 +37,4 @@ exports/
 tmp/
 
 # Generated datasets (make screws)
-samples/Screw-Inspection/
+samples/ネジ検査/

@@ -2,17 +2,20 @@
 
 Each dataset stresses a different property:
 
-* ``PCB-Trace``     aligned structure (traces / pads, +-1 px jitter). Bridge and
-                    missing-pad defects reuse normal colors, so global color
-                    statistics cannot see them.
-* ``Metal-Scratch`` random brushed-metal texture (not pixel aligned) with thin,
-                    low-contrast scratch / dent / stain defects.
-* ``Fabric-Weave``  periodic weave with random phase; a broken thread only
-                    disturbs the periodicity.
+* ``基板配線`` (PCB-Trace): aligned structure (traces / pads, +-1 px jitter).
+  Bridge and missing-pad defects reuse normal colors, so global color
+  statistics cannot see them.
+* ``金属キズ`` (Metal-Scratch): random brushed-metal texture (not pixel aligned)
+  with thin, low-contrast scratch / dent / stain defects.
+* ``織物`` (Fabric-Weave): periodic weave with random phase; a broken thread
+  only disturbs the periodicity.
 
 All images get random lighting gain + gradient and sensor noise. Defects are
 placed at random positions and touch only the pixels of their ground-truth
 mask, which is saved to ``ground_truth/``.
+
+Datasets are written to Japanese folder names (``FOLDER_NAMES``, e.g.
+``samples/基板配線``); ``--datasets`` takes the English ids.
 
 Usage:
     python -m tools.make_samples --out samples [--datasets PCB-Trace,Fabric-Weave]
@@ -193,6 +196,14 @@ DATASETS: Dict[str, DatasetSpec] = {
 }
 
 
+# Output folder per dataset id (NFC, so the bytes match on every OS and in git).
+FOLDER_NAMES: Dict[str, str] = {
+    "PCB-Trace": "基板配線",
+    "Metal-Scratch": "金属キズ",
+    "Fabric-Weave": "織物",
+}
+
+
 def _finish(base: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """Lighting gain + gradient and sensor noise; purely per-pixel, then 8-bit."""
     gain = rng.uniform(0.95, 1.05)
@@ -245,8 +256,8 @@ def generate_dataset(
     return {"train": train, "test": test, "masks": masks}
 
 
-def write_dataset(root: Path, dataset: str, data: Dict[str, List[Tuple[str, np.ndarray]]]) -> Path:
-    out = Path(root) / dataset
+def write_dataset(root: Path, folder: str, data: Dict[str, List[Tuple[str, np.ndarray]]]) -> Path:
+    out = Path(root) / folder
     for sub, key in (("train", "train"), ("test", "test"), ("ground_truth", "masks")):
         (out / sub).mkdir(parents=True, exist_ok=True)
         for name, arr in data[key]:
@@ -273,7 +284,7 @@ def main() -> int:
         return 1
     for name in names:
         data = generate_dataset(name, args.seed, args.n_train, args.n_test_ok, args.n_per_defect)
-        print(write_dataset(Path(args.out), name, data))
+        print(write_dataset(Path(args.out), FOLDER_NAMES[name], data))
     return 0
 
 

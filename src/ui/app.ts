@@ -11,7 +11,7 @@ import { decodePng, drawDetected, drawHeatmap, drawInput, VIEW_SIZE } from "./dr
 
 const DEFAULT_MIN_AREA = 20;
 const PREFERRED_METHOD = "padim_lite";
-const PREFERRED_DATASET = "PCB-Trace";
+const PREFERRED_DATASET = "基板配線";
 
 interface Refs {
   threshold: HTMLInputElement;

@@ -3,7 +3,7 @@
 The Rust backend starts ``python -m methods.gui_server`` once and sends one JSON
 request per line on stdin; each answer is one JSON line on stdout::
 
-    {"id": 1, "cmd": "analyze_all", "method": "padim_lite", "dataset": "samples/PCB-Trace"}
+    {"id": 1, "cmd": "analyze_all", "method": "padim_lite", "dataset": "samples/基板配線"}
     {"id": 1, "ok": true, "result": {...}}
 
 Fitted detectors are cached per (method, dataset, size, calibration), so moving

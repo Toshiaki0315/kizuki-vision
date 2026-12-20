@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+import unicodedata
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -104,7 +106,7 @@ def test_write_dataset_and_cli(tmp_path, monkeypatch):
          "--n-test-ok", "1", "--n-per-defect", "1"],
     )
     assert ms.main() == 0
-    root = tmp_path / "Fabric-Weave"
+    root = tmp_path / "織物"
     assert sorted(p.name for p in (root / "train").iterdir()) == ["ok_00.png", "ok_01.png", "ok_02.png"]
     assert sorted(p.name for p in (root / "test").iterdir()) == [
         "ng_broken_thread_00.png", "ng_hole_00.png", "ng_stain_00.png", "ok_00.png",
@@ -119,3 +121,18 @@ def test_cli_rejects_unknown_dataset(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["make_samples", "--out", str(tmp_path), "--datasets", "Nope"])
     assert ms.main() == 1
     assert "Unknown dataset" in capsys.readouterr().out
+
+
+def test_folder_names_are_japanese_and_cover_every_dataset():
+    assert set(ms.FOLDER_NAMES) == set(ms.DATASETS)
+    names = list(ms.FOLDER_NAMES.values())
+    assert len(set(names)) == len(names)
+    for name in names:
+        assert unicodedata.normalize("NFC", name) == name  # same bytes on every OS / git
+        assert not name.isascii()
+
+
+def test_checked_in_samples_use_the_generator_folder_names():
+    samples = Path(__file__).resolve().parents[1] / "samples"
+    for name in ms.FOLDER_NAMES.values():
+        assert (samples / name / "train").is_dir() and (samples / name / "test").is_dir(), name

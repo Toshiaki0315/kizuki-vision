@@ -20,7 +20,7 @@ shadow of a changed outline), so nothing outside the mask changes (pose,
 lighting and sensor noise use their own random streams).
 
 Usage:
-    python -m tools.make_screws --out samples   # writes samples/Screw-Inspection
+    python -m tools.make_screws --out samples   # writes samples/ネジ検査
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from scipy.ndimage import gaussian_filter, shift as nd_shift
 
 from tools.make_samples import write_dataset
 
-NAME = "Screw-Inspection"
+NAME = "ネジ検査"
 W, H = 320, 240
 DEFECTS = ("burr", "damage", "rust", "plating", "wrong_type")
 DEFAULT_COUNTS = {"n_train": 100, "n_test_ok": 50, "n_per_defect": 30}

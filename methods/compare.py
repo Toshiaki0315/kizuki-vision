@@ -1,8 +1,8 @@
 """Run several anomaly detectors on the same data and summarize them side by side.
 
 Usage:
-    python -m methods.compare --train-dir samples/PCB-Solder/train \
-        --test-dir samples/PCB-Solder/test [--methods a,b] [--format table]
+    python -m methods.compare --train-dir samples/基板はんだ/train \
+        --test-dir samples/基板はんだ/test [--methods a,b] [--format table]
 
 Test images named ``ok_*`` / ``ng_*`` are scored against their expected label.
 Threshold-free metrics are reported too: image AUROC (max score per image) and,

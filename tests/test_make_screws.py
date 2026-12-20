@@ -112,7 +112,8 @@ def test_cli_writes_dataset(tmp_path, monkeypatch):
         "make_screws", "--out", str(tmp_path), "--n-train", "3", "--n-test-ok", "1", "--n-per-defect", "1",
     ])
     assert mk.main() == 0
-    root = tmp_path / "Screw-Inspection"
+    assert mk.NAME == "ネジ検査"
+    root = tmp_path / "ネジ検査"
     assert len(list((root / "train").glob("*.png"))) == 3
     assert len(list((root / "test").glob("*.png"))) == 1 + len(DEFECTS)
     gt = sorted((root / "ground_truth").glob("*.png"))
