@@ -63,6 +63,11 @@ select { font: inherit; color: var(--text); background: var(--bg); border: 1px s
 .chip { font-size: 11px; padding: 0 6px; border-radius: 8px; }
 .chip.ok { background: #1c3a26; color: var(--ok); }
 .chip.ng { background: #46201f; color: var(--ng); }
+.chip.warn { background: #4a3a12; color: #ffd23c; font-weight: 600; white-space: nowrap; }
+.image-item .score { font-size: 12px; font-variant-numeric: tabular-nums; justify-self: end; }
+.list-tabs { display: flex; gap: 4px; margin: 14px 0 6px; border-bottom: 1px solid var(--border); }
+.list-tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 4px 8px; font-weight: 600; }
+.list-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
 .views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .view { margin: 0; }
@@ -170,3 +175,4 @@ button.small:hover { border-color: var(--accent); }
 .swatch.selected { width: 0; height: 0; border-radius: 0; border: 5px solid transparent; border-top: 7px solid var(--accent); border-bottom: 0; }
 .field.inline { flex-direction: row; align-items: center; justify-content: space-between; font-size: 12px; margin-top: 6px; }
 .field.inline select { max-width: 60%; }
+.nowrap { white-space: nowrap; }

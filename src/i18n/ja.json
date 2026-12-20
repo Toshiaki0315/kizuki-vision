@@ -128,5 +128,18 @@
   "exportFailed": "書き出しに失敗しました: {error}",
   "exportCaption": "{image}   判定 {verdict} / 正解 {expected}   スコア {score}   ({method}、閾値 {threshold})",
   "exportReveal": "Finder で表示",
-  "exportRevealFailed": "Finder で表示できませんでした: {error}"
+  "exportRevealFailed": "Finder で表示できませんでした: {error}",
+  "trainCheck": "学習画像の点検",
+  "trainLegend": "正常品として学習に使った画像を、その画像を除いて学習したモデルで採点し、スコアの高い順に並べます。「要確認」は他の学習画像より飛び抜けて高い画像 (箱ひげ図の外れ値: 第3四分位 + 1.5×四分位範囲より上) で、不良品や撮影ミスが混ざっていないか確かめてください。欠陥の検出が得意な手法 (比較表で画像AUROC が高いもの) で点検すると見つけやすくなります。OK / NG は今の閾値での判定です。",
+  "trainInSample": "学習画像が少ないため、学習に使った画像そのものを採点しています (スコアが低めに出ます)。",
+  "trainScoreHeader": "スコア",
+  "trainCheckHeader": "点検",
+  "trainOutlier": "要確認",
+  "trainOutlierHint": "他の学習画像よりスコアが飛び抜けて高い画像です",
+  "trainLoading": "学習画像を読み込み中…",
+  "trainViewNote": "(この画像を除いて学習したモデルで採点)",
+  "trainRank": "スコアの順位",
+  "trainFence": "外れ値の線",
+  "trainWithout": "除外後の自動閾値",
+  "trainWithoutHint": "この画像を学習から外したときの自動閾値の目安 (他の画像の採点はそのままで計算)。大きく下がるなら、この1枚が閾値を押し上げています"
 }

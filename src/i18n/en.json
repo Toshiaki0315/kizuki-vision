@@ -128,5 +128,18 @@
   "exportFailed": "Export failed: {error}",
   "exportCaption": "{image}   verdict {verdict} / expected {expected}   score {score}   ({method}, threshold {threshold})",
   "exportReveal": "Show in Finder",
-  "exportRevealFailed": "Could not show it in Finder: {error}"
+  "exportRevealFailed": "Could not show it in Finder: {error}",
+  "trainCheck": "Check training images",
+  "trainLegend": "Each normal training image is scored by a model trained without it, highest first. \"Check\" marks images scoring far above the other training images (box-plot outliers: above Q3 + 1.5 x IQR); make sure no defective part or bad shot slipped in. A method that detects defects well (high image AUROC in the comparison) finds them more easily. OK / NG is the verdict at the current threshold.",
+  "trainInSample": "With so few training images they are scored by a model that saw them (scores come out low).",
+  "trainScoreHeader": "Score",
+  "trainCheckHeader": "Check",
+  "trainOutlier": "Check",
+  "trainOutlierHint": "Scores far above the other training images",
+  "trainLoading": "Loading training images…",
+  "trainViewNote": "(scored by a model trained without this image)",
+  "trainRank": "Score rank",
+  "trainFence": "Outlier line",
+  "trainWithout": "Auto threshold without it",
+  "trainWithoutHint": "Estimated auto threshold if this image were left out of training (the other images keep their scores). A big drop means this one image is pushing the threshold up"
 }

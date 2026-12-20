@@ -1,8 +1,9 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
 import { CompareRowCache, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
-import { PREPROCESSING, type AnalysisOptions, type ExportFile, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
+import { PREPROCESSING, type AnalysisOptions, type ExportFile, type TrainImage, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
 import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
+import { inspectTraining, upperFence } from "../lib/inspection";
 import { isCorrect, outcome, OUTCOME_KEYS } from "../lib/outcome";
 import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
@@ -31,6 +32,9 @@ interface Refs {
   metrics: HTMLElement;
   summary: HTMLElement;
   images: HTMLElement;
+  listTabs: HTMLElement;
+  listLegend: HTMLElement;
+  listHead: HTMLElement;
   guide: HTMLElement;
   datasetInfo: HTMLElement;
   methods: HTMLElement;
@@ -55,6 +59,13 @@ export class App {
   private datasetPath = "";
   private methodId = "";
   private imageIdx = 0;
+  /** The left list shows the test images or the training images (to check the normal set). */
+  private listMode: "test" | "train" = "test";
+  /** Selected training image; -1 selects the highest-scoring one. */
+  private trainIdx = -1;
+  /** Training images of the current dataset and options, fetched when the check is opened. */
+  private trainImages: { key: string; images: TrainImage[] } | null = null;
+  private trainLoading: string | null = null;
   private session: Session | null = null;
   private minArea = DEFAULT_MIN_AREA;
   /** Long side of the analysis image in pixels. */
@@ -219,6 +230,7 @@ export class App {
   private selectDataset(path: string) {
     this.datasetPath = path;
     this.imageIdx = 0;
+    this.trainIdx = -1;
     this.session = null;
     this.cancelCompare();
     this.renderShell();
@@ -381,6 +393,9 @@ export class App {
       metrics: h("dl", { class: "metrics" }),
       summary: h("dl", { class: "metrics" }),
       images: h("ul", { class: "image-list" }),
+      listTabs: h("div", { class: "list-tabs", role: "tablist" }),
+      listLegend: h("p", { class: "list-legend" }),
+      listHead: h("div", { class: "image-head", "aria-hidden": "true" }),
       guide: h("div", { class: "guide-body" }),
       datasetInfo: h("div", { class: "muted" }),
       compare: h("div", { class: "compare-body" }),
@@ -444,15 +459,9 @@ export class App {
           this.refs.datasetInfo,
           h("h3", {}, this.t("method")),
           this.refs.methods,
-          h("h3", {}, this.t("imageList")),
-          h("p", { class: "list-legend" }, this.t("listLegend")),
-          h(
-            "div",
-            { class: "image-head", "aria-hidden": "true" },
-            h("span", {}, this.t("imageHeader")),
-            h("span", {}, this.t("verdictHeader")),
-            h("span", {}, this.t("outcomeHeader")),
-          ),
+          this.refs.listTabs,
+          this.refs.listLegend,
+          this.refs.listHead,
           this.refs.images,
         ),
         h(
@@ -719,8 +728,139 @@ export class App {
 
   private update() {
     this.refreshStatus();
+    this.renderListTabs();
     const s = this.session;
     if (!s) return;
+    this.renderSummary(s);
+    if (this.listMode === "train") this.updateTraining(s);
+    else this.updateTest(s);
+  }
+
+  private renderListTabs() {
+    const tab = (mode: "test" | "train", label: MessageKey) =>
+      h(
+        "button",
+        {
+          class: `list-tab${this.listMode === mode ? " active" : ""}`,
+          role: "tab",
+          "aria-selected": this.listMode === mode ? "true" : "false",
+          onclick: () => this.setListMode(mode),
+        },
+        this.t(label),
+      );
+    this.refs.listTabs.replaceChildren(tab("test", "imageList"), tab("train", "trainCheck"));
+  }
+
+  private setListMode(mode: "test" | "train") {
+    if (mode === this.listMode) return;
+    this.listMode = mode;
+    if (mode === "train") this.trainIdx = -1; // start at the most suspicious image
+    this.update();
+  }
+
+  private get trainKey(): string {
+    return `${this.datasetPath}|${this.size}|${this.preprocess}`;
+  }
+
+  /** Fetch the training images for the check (once per dataset and options). */
+  private async loadTrainImages(): Promise<void> {
+    const key = this.trainKey;
+    if (this.trainImages?.key === key || this.trainLoading === key) return;
+    this.trainLoading = key;
+    try {
+      const images = await this.engine.trainImages(this.dataset.path, this.options);
+      if (this.trainKey === key) this.trainImages = { key, images };
+    } catch (e) {
+      if (this.trainKey === key) this.setError(e);
+    } finally {
+      if (this.trainLoading === key) this.trainLoading = null;
+    }
+    this.update();
+  }
+
+  /** The training images ranked by their held-out score, with outliers to look at. */
+  private updateTraining(s: Session) {
+    const imgs = this.trainImages?.key === this.trainKey ? this.trainImages.images : null;
+    this.refs.listLegend.textContent =
+      this.t("trainLegend") + (s.result.fit.calibration.strategy === "in_sample" ? ` ${this.t("trainInSample")}` : "");
+    this.refs.listHead.replaceChildren(
+      h("span", {}, this.t("imageHeader")),
+      h("span", {}, this.t("trainScoreHeader")),
+      h("span", {}, this.t("trainCheckHeader")),
+    );
+    this.drawScores(-1);
+    if (!imgs || imgs.length !== s.trainingCount) {
+      this.refs.images.replaceChildren(h("li", { class: "muted" }, this.t("trainLoading")));
+      void this.loadTrainImages();
+      return;
+    }
+    const scores = s.calibrationScores();
+    const rows = inspectTraining(imgs.map((im) => im.image), scores);
+    const fence = upperFence(scores);
+    if (!rows.some((r) => r.index === this.trainIdx)) this.trainIdx = rows[0].index; // -1 or out of range
+    this.refs.images.replaceChildren(
+      ...rows.map((r) => {
+        const ng = r.score >= s.threshold;
+        const chip = r.outlier
+          ? h("span", { class: "chip warn", title: this.t("trainOutlierHint") }, this.t("trainOutlier"))
+          : h("span", { class: `chip ${ng ? "ng" : "ok"}` }, ng ? "NG" : "OK");
+        return h(
+          "li",
+          {},
+          h(
+            "button",
+            {
+              class: `image-item${r.index === this.trainIdx ? " selected" : ""}`,
+              onclick: () => ((this.trainIdx = r.index), this.update()),
+            },
+            h("span", { class: "name", title: r.image }, ...breakAfterUnderscores(r.image)),
+            h("span", { class: "score" }, fmt(r.score)),
+            chip,
+          ),
+        );
+      }),
+    );
+
+    const row = rows.find((r) => r.index === this.trainIdx)!;
+    const img = imgs[row.index];
+    const map = s.trainingMap(row.index);
+    const j = s.judgeTraining(row.index);
+    this.refs.viewTitle.replaceChildren(
+      `${this.t("trainCheck")} — ${img.image}`,
+      h("span", { class: "muted" }, `  ${this.t("trainViewNote")}`),
+    );
+    const aspect = s.result.aspect ?? 1;
+    drawHeatmap(this.refs.views.heatmap, map.data, map.width, map.height, aspect);
+    const token = this.token;
+    const idx = row.index;
+    void decodePng(img.input_png).then((input) => {
+      if (token !== this.token || this.listMode !== "train" || idx !== this.trainIdx) return;
+      drawInput(this.refs.views.input, input, aspect);
+      drawDetected(this.refs.views.detected, input, j.mask, j.bboxes, null, aspect);
+    });
+
+    const dl = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
+    const before = s.autoThreshold();
+    const after = s.autoThresholdWithout(row.index);
+    this.refs.metrics.replaceChildren(
+      ...dl(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
+      ...dl(this.t("trainRank"), `${row.rank} / ${rows.length}`),
+      ...dl(this.t("trainScoreHeader"), fmt(row.score), row.outlier ? "bad" : ""),
+      ...dl(this.t("trainFence"), fmt(fence)),
+      h("dt", { title: this.t("trainWithoutHint") }, this.t("trainWithout")),
+      h("dd", { class: `nowrap${after < before - 1e-9 ? " good" : ""}` }, `${fmt(before)} → ${fmt(after)}`),
+      ...dl(this.t("maxScore"), fmt(j.maxScore)),
+      ...dl(this.t("defectArea"), `${j.defectArea} px`),
+    );
+  }
+
+  private updateTest(s: Session) {
+    this.refs.listLegend.textContent = this.t("listLegend");
+    this.refs.listHead.replaceChildren(
+      h("span", {}, this.t("imageHeader")),
+      h("span", {}, this.t("verdictHeader")),
+      h("span", {}, this.t("outcomeHeader")),
+    );
     const all = s.evaluateAll();
     const ev = all[this.imageIdx];
     const { width, height } = s.result.fit;
@@ -783,7 +923,10 @@ export class App {
       ...row(this.t("inference"), fmt(ev.image.inference_ms, 1, " ms")),
       ...row(this.t("fitTime"), fmt(s.result.fit.fit_ms, 1, " ms")),
     );
+  }
 
+  private renderSummary(s: Session) {
+    const row = (label: string, value: Node | string, cls = "") => [h("dt", {}, label), h("dd", { class: cls }, value)];
     const sum = s.summary();
     this.refs.summary.replaceChildren(
       ...row(this.t("accuracy"), sum.accuracy === null ? this.t("na") : `${pct(sum.accuracy)} (${sum.correct}/${sum.labelled})`),

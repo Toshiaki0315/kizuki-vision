@@ -53,6 +53,7 @@ class LoadedDataset:
     height: int
     aspect: float
     train: np.ndarray
+    train_names: List[str]
     test: List[Tuple[str, np.ndarray]]
     input_png: Dict[str, str]
     masks: Dict[str, np.ndarray]
@@ -145,19 +146,25 @@ def _params(req: Dict[str, Any]) -> Tuple[str, Path, int, str, str]:
     method = req.get("method")
     if method not in discover_methods():
         raise RequestError(f"Unknown method: {method}")
+    root, size, preprocess = _dataset_params(req)
+    calibration = req.get("calibration", "loo")
+    if calibration not in CALIBRATION_STRATEGIES:
+        raise RequestError(f"Unknown calibration strategy: {calibration}")
+    return method, root, size, calibration, preprocess
+
+
+def _dataset_params(req: Dict[str, Any]) -> Tuple[Path, int, str]:
+    """Dataset folder, analysis size and preprocessing of a request."""
     try:
         size = int(req.get("size", DEFAULT_SIZE))
     except (TypeError, ValueError):
         raise RequestError(f"Unsupported size: {req.get('size')!r}") from None
     if not MIN_SIZE <= size <= MAX_SIZE:
         raise RequestError(f"Unsupported size: {size} (choose {MIN_SIZE}..{MAX_SIZE})")
-    calibration = req.get("calibration", "loo")
-    if calibration not in CALIBRATION_STRATEGIES:
-        raise RequestError(f"Unknown calibration strategy: {calibration}")
     preprocess = req.get("preprocess", "none")
     if preprocess not in PREPROCESSING:
         raise RequestError(f"Unknown preprocess: {preprocess!r} (choose {', '.join(PREPROCESSING)})")
-    return method, _dataset_dir(str(req.get("dataset", ""))), size, calibration, preprocess
+    return _dataset_dir(str(req.get("dataset", ""))), size, preprocess
 
 
 def _signature(root: Path) -> Signature:
@@ -199,6 +206,7 @@ def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -
     loaded = LoadedDataset(
         signature=signature, width=width, height=height, aspect=aspect,
         train=np.stack([im for _, im in train]),
+        train_names=[name for name, _ in train],
         test=test,
         input_png={name: _png_base64(img) for name, img in test},
         masks=masks,
@@ -279,6 +287,17 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _train_images(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
+    """The (resized, preprocessed) training images, in the order of a fit's ``calibration_maps``."""
+    root, size, preprocess = _dataset_params(req)
+    data = _load(state, root, size, preprocess)
+    return {
+        "images": [
+            {"image": name, "input_png": _png_base64(img)} for name, img in zip(data.train_names, data.train)
+        ]
+    }
+
+
 COMMANDS = {
     "ping": lambda state, req: {"engine": "kizuki-vision", "methods": len(discover_methods())},
     "list_methods": lambda state, req: list_method_metadata(),
@@ -286,6 +305,7 @@ COMMANDS = {
     "open_folder": lambda state, req: open_folder(str(req.get("path", ""))),
     "fit": _fit,
     "analyze_all": _analyze_all,
+    "train_images": _train_images,
 }
 
 

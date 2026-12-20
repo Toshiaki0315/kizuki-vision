@@ -53,6 +53,13 @@ export interface ImageResult {
   inference_ms: number;
 }
 
+/** A training image as the engine analyses it (resized, preprocessed). */
+export interface TrainImage {
+  image: string;
+  /** Base64 PNG. */
+  input_png: string;
+}
+
 export interface AnalysisResult {
   fit: FitResult;
   images: ImageResult[];
@@ -146,6 +153,16 @@ export function createEngine(invoke: InvokeFn) {
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
     openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),
+    /** Training images in the order of a fit's `calibration_maps`. */
+    trainImages: async (dataset: string, opts: AnalysisOptions) =>
+      (
+        await request<{ images: TrainImage[] }>({
+          cmd: "train_images",
+          dataset,
+          size: opts.size,
+          preprocess: opts.preprocess,
+        })
+      ).images,
     analyzeAll: async (method: string, dataset: string, opts: AnalysisOptions) =>
       decodeAnalysis(
         await request<AnalysisWire>({ cmd: "analyze_all", method, dataset, size: opts.size, preprocess: opts.preprocess }),

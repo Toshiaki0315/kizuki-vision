@@ -74,6 +74,18 @@ describe("engine workers", () => {
   });
 });
 
+describe("training images", () => {
+  it("asks the engine for the resized, preprocessed training images", async () => {
+    const images = [{ image: "ok_0.png", input_png: "AAA" }];
+    const invoke = vi.fn().mockResolvedValue({ images });
+    const out = await createEngine(invoke).trainImages("/d", { size: 64, preprocess: "align" });
+    expect(out).toEqual(images);
+    expect(invoke).toHaveBeenCalledWith("engine_request", {
+      payload: { cmd: "train_images", dataset: "/d", size: 64, preprocess: "align" },
+    });
+  });
+});
+
 describe("export", () => {
   it("creates the export folder and returns its path", async () => {
     const invoke = vi.fn().mockResolvedValue("/out/run");

@@ -361,3 +361,39 @@ def test_alignment_moves_images_and_masks_and_helps_pixel_methods(screws):
 def test_unknown_preprocessing_is_rejected(screws):
     res = _call(gs.EngineState(), cmd="fit", method="pixel_zscore", dataset=str(screws), size=64, preprocess="blur")
     assert res["ok"] is False and "preprocess" in res["error"].lower()
+
+
+# --- training images, for checking the normal set ---------------------------
+
+def test_train_images_come_in_the_order_of_the_calibration_maps(dataset):
+    # A defective image slipped into the normal training set: its held-out map must
+    # be the hottest one, and the image list must name it at the same index.
+    bad = np.full((32, 32, 3), 0.5)
+    bad[8:24, 8:24] = [0.95, 0.05, 0.05]
+    Image.fromarray((bad * 255).astype(np.uint8)).save(dataset / "train" / "ok_02.png")
+    state = gs.EngineState()
+    fit = _call(state, cmd="fit", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    res = _call(state, cmd="train_images", dataset=str(dataset), size=32)["result"]
+    names = [r["image"] for r in res["images"]]
+    assert names == ["ok_00.png", "ok_01.png", "ok_02.png", "ok_03.png"]
+    hottest = int(np.argmax([_map(m).max() for m in fit["calibration_maps"]]))
+    assert names[hottest] == "ok_02.png"
+    png = Image.open(io.BytesIO(base64.b64decode(res["images"][2]["input_png"])))
+    assert png.size == (32, 32)
+    assert np.asarray(png)[16, 16].tolist() == [242, 12, 12]
+
+
+def test_train_images_follow_size_and_preprocessing(screws):
+    state = gs.EngineState()
+    plain = _call(state, cmd="train_images", dataset=str(screws), size=128)["result"]["images"]
+    aligned = _call(state, cmd="train_images", dataset=str(screws), size=128, preprocess="align")["result"]["images"]
+    assert len(plain) == len(aligned) == 6
+    assert plain[1]["input_png"] != aligned[1]["input_png"]
+    assert Image.open(io.BytesIO(base64.b64decode(plain[0]["input_png"]))).size == (128, 96)
+
+
+def test_train_images_reject_bad_requests(dataset, tmp_path):
+    state = gs.EngineState()
+    assert _call(state, cmd="train_images", dataset=str(tmp_path / "missing"))["ok"] is False
+    assert _call(state, cmd="train_images", dataset=str(dataset), size=3)["ok"] is False
+    assert _call(state, cmd="train_images", dataset=str(dataset), preprocess="blur")["ok"] is False

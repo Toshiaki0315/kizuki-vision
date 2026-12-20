@@ -113,4 +113,29 @@ describe("Session", () => {
     expect(s.autoThreshold()).toBeCloseTo(0.600001, 6);
     expect(new Session(result, 1, 0.5).threshold).toBeCloseTo(0.200001, 6);
   });
+
+  it("estimates the auto threshold without one training image", () => {
+    const s = new Session(result, 1);
+    expect(s.autoThreshold()).toBeCloseTo(0.600001, 6); // set by the normal with the hot pixel
+    expect(s.autoThresholdWithout(1)).toBeCloseTo(0.200001, 6);
+    expect(s.autoThresholdWithout(0)).toBeCloseTo(0.600001, 6);
+    s.setAllowedFpr(0.5);
+    expect(s.autoThreshold()).toBeCloseTo(0.200001, 6); // one of the two may be NG
+    expect(s.autoThresholdWithout(0)).toBeCloseTo(0.600001, 6); // floor(0.5 * 1) = 0 may be NG
+  });
+
+  it("judges a training image's held-out map with the current settings", () => {
+    const s = new Session(result, 1);
+    s.setThreshold(0.5);
+    const hotNormal = s.judgeTraining(1);
+    expect(hotNormal.label).toBe("NG"); // the single hot pixel counts with min area 1
+    expect(hotNormal.defectArea).toBe(1);
+    expect(s.judgeTraining(0).label).toBe("OK");
+    s.setMinArea(2);
+    expect(s.judgeTraining(1).label).toBe("OK");
+  });
+
+  it("knows how many training images were scored", () => {
+    expect(new Session(result, 1).trainingCount).toBe(2);
+  });
 });

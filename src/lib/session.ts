@@ -56,6 +56,33 @@ export class Session {
     return v;
   }
 
+  /** Number of training images with a held-out map. */
+  get trainingCount(): number {
+    return this.normals.length;
+  }
+
+  /** Verdict on training image `index`'s held-out map with the current threshold and min area. */
+  judgeTraining(index: number): Judgement {
+    return judge(this.normals[index], this.threshold, this.minArea);
+  }
+
+  /** Held-out map of training image `index`. */
+  trainingMap(index: number): ScoreMap {
+    return this.normals[index];
+  }
+
+  /**
+   * Auto threshold if training image `index` were left out (an estimate: the
+   * other images' held-out maps are kept as they are, nothing is refit).
+   */
+  autoThresholdWithout(index: number): number {
+    return autoThreshold(
+      this.normals.filter((_, i) => i !== index),
+      this.minArea,
+      this.allowedFpr,
+    );
+  }
+
   setAllowedFpr(value: number): void {
     this.allowedFpr = value;
     if (this.auto) this.threshold = this.autoThreshold();
