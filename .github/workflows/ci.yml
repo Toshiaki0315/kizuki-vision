@@ -38,7 +38,8 @@ jobs:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -56,5 +57,6 @@ jobs:
       - run: npm ci && npm run build
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
-      - run: cargo test
+      # The tests, with coverage: fails below 90% of lines or regions (main.rs only calls lib::run).
+      - run: cargo llvm-cov --ignore-filename-regex 'main\.rs' --fail-under-lines 90 --fail-under-regions 90
         working-directory: src-tauri

@@ -47,13 +47,50 @@ def test_auto_threshold_is_clipped_to_valid_range():
 
 
 def test_auto_threshold_is_just_above_worst_normal_region():
-    from methods.base import defect_mask, region_score
+    from methods.base import SMALL_CALIBRATION, defect_mask, region_score
     rng = np.random.default_rng(1)
-    maps = [np.clip(rng.normal(0.3, 0.05, (16, 16)), 0, 1) for _ in range(3)]
+    # More maps than SMALL_CALIBRATION: no fitted bound, only the worst normal region.
+    maps = [np.clip(rng.normal(0.3, 0.05, (16, 16)), 0, 1) for _ in range(SMALL_CALIBRATION + 1)]
     thr = compute_auto_threshold(maps, min_area=20)
     assert thr == pytest.approx(max(region_score(m, 20) for m in maps), abs=2e-6)
     # every normal map is judged OK at the threshold
     assert not any(defect_mask(m >= thr, 20).any() for m in maps)
+
+
+def test_normal_bound_covers_the_tail_a_few_normal_scores_cannot_show():
+    from methods.base import normal_bound
+    from statistics import NormalDist
+    scores = [0.173, 0.174, 0.181]
+    m, sd = float(np.mean(scores)), float(np.std(scores, ddof=1))
+    # The allowed false-positive rate is the tail left above the bound, at least 1 %.
+    assert normal_bound(scores, 0.02) == pytest.approx(m + NormalDist().inv_cdf(0.98) * sd)
+    assert normal_bound(scores, 0.0) == pytest.approx(m + NormalDist().inv_cdf(0.99) * sd)
+    assert normal_bound(scores, 0.10) < normal_bound(scores, 0.02)
+    # None with fewer than two scores (no spread) or enough of them to trust the highest.
+    assert normal_bound([0.3], 0.02) is None
+    assert normal_bound([0.3] * 21, 0.02) is None
+    assert normal_bound([0.3] * 20, 0.02) == pytest.approx(0.3)
+
+
+def test_few_normal_maps_lift_the_threshold_to_the_fitted_bound():
+    from methods.base import normal_bound
+    maps = _scored_maps([0.173, 0.174, 0.181])
+    # Just above the highest of three would judge a quarter of new normal parts NG.
+    thr = compute_auto_threshold(maps, min_area=9, allowed_fpr=0.02)
+    assert thr == pytest.approx(normal_bound([0.181, 0.174, 0.173], 0.02) + 1e-6, abs=2e-6)
+    assert thr > 0.181 + 1e-3
+    # Still never below the highest normal region.
+    tight = _scored_maps([0.5, 0.5, 0.5])
+    assert compute_auto_threshold(tight, min_area=9) == pytest.approx(0.5, abs=2e-6)
+
+
+def test_the_fitted_bound_leaves_out_the_normals_allowed_to_be_ng():
+    from methods.base import normal_bound
+    peaks = [0.2] * 9 + [0.95]
+    # One of ten may be NG at 10 %: the 0.95 neither sets the threshold nor widens the spread.
+    thr = compute_auto_threshold(_scored_maps(peaks), min_area=9, allowed_fpr=0.1)
+    assert thr == pytest.approx(0.2, abs=2e-6)
+    assert normal_bound([0.95] + [0.2] * 9, 0.1) > 0.5
 
 
 def test_auto_threshold_depends_on_min_area():
@@ -72,20 +109,25 @@ def _scored_maps(peaks):
     return maps
 
 
+#: 25 normal maps (more than SMALL_CALIBRATION): the threshold follows their region scores alone.
+MANY = [0.1] * 15 + [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97]
+
+
 def test_allowed_fpr_lets_that_share_of_normals_be_ng():
     from methods.base import defect_mask
-    maps = _scored_maps([0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97])
+    maps = _scored_maps(MANY)
     assert compute_auto_threshold(maps, min_area=9) == pytest.approx(0.97, abs=2e-6)
-    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.1) == pytest.approx(0.95, abs=2e-6)
-    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.15) == pytest.approx(0.95, abs=2e-6)
-    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.2) == pytest.approx(0.9, abs=2e-6)
-    thr = compute_auto_threshold(maps, min_area=9, allowed_fpr=0.3)
-    assert sum(defect_mask(m >= thr, 9).any() for m in maps) == 3  # exactly 30 % NG
+    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.04) == pytest.approx(0.95, abs=2e-6)
+    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.06) == pytest.approx(0.95, abs=2e-6)
+    assert compute_auto_threshold(maps, min_area=9, allowed_fpr=0.08) == pytest.approx(0.9, abs=2e-6)
+    thr = compute_auto_threshold(maps, min_area=9, allowed_fpr=0.2)
+    assert sum(defect_mask(m >= thr, 9).any() for m in maps) == 5  # exactly 20 % NG
 
 
-def test_allowed_fpr_below_one_image_changes_nothing():
-    maps = _scored_maps([0.2, 0.5, 0.9])
-    assert compute_auto_threshold(maps, 9, allowed_fpr=0.2) == compute_auto_threshold(maps, 9)
+def test_allowed_fpr_below_one_image_changes_only_the_fitted_bound():
+    assert compute_auto_threshold(_scored_maps(MANY), 9, allowed_fpr=0.02) == compute_auto_threshold(_scored_maps(MANY), 9)
+    few = _scored_maps([0.2, 0.25, 0.3])
+    assert compute_auto_threshold(few, 9, allowed_fpr=0.2) < compute_auto_threshold(few, 9)
 
 
 @pytest.mark.parametrize("bad", [-0.1, 1.0, 1.5])

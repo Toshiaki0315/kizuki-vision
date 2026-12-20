@@ -154,6 +154,25 @@ describe("binary maps", () => {
     expect(r.pixel_auroc).toBeNull(); // older engines send none
     const withPixel = await createEngine(vi.fn().mockResolvedValue({ ...wire, pixel_auroc: 0.91 })).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
     expect(withPixel.pixel_auroc).toBe(0.91);
+    // Older engines send no focus and no refine.
+    expect(r.images[0].focus_mask).toBeNull();
+    expect(r.fit.refine).toBeNull();
+  });
+
+  it("decodes the focus the CNN methods narrow their regions to", async () => {
+    const refine = { method: "pca_patch", scores: { none: 0.1, pca_patch: 0.8 } };
+    const wire = {
+      fit: { method: "m", width: 2, height: 1, calibration_maps: [], refine },
+      images: [
+        { image: "ng.png", anomaly_map: b64([255, 255, 0, 0]), gt_mask: null, focus_mask: b64([0, 1]) },
+        { image: "ok.png", anomaly_map: b64([0, 0, 0, 0]), gt_mask: null, focus_mask: null },
+      ],
+      encoding: { map: "u16le-base64", mask: "u8-base64" },
+    };
+    const r = await createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
+    expect(Array.from(r.images[0].focus_mask!)).toEqual([0, 1]);
+    expect(r.images[1].focus_mask).toBeNull();
+    expect(r.fit.refine).toEqual(refine);
   });
 
   it("sends the excluded training images and decodes their maps", async () => {

@@ -152,7 +152,7 @@ export class Session {
   evaluate(index: number): ImageEvaluation {
     const image = this.result.images[index];
     const map = this.maps[index];
-    const judgement = judge(map, this.threshold, this.minArea);
+    const judgement = judge(map, this.threshold, this.minArea, image.focus_mask ?? null);
     return { image, map, judgement, iou: image.gt_mask ? iou(judgement.mask, image.gt_mask) : null };
   }
 

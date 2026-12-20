@@ -238,6 +238,33 @@ describe("App", () => {
     expect(rows()[0]).toContain("OK");
   });
 
+  it("says which method the CNN method narrows its regions with", async () => {
+    await startApp(undefined, (engine) => {
+      const plain = engine.analyzeAll.getMockImplementation()!;
+      engine.analyzeAll.mockImplementation(async (method, dataset, opts) => {
+        const r = await plain(method, dataset, opts);
+        return { ...r, fit: { ...r.fit, refine: { method: "pca_patch", scores: { none: 0.12, pca_patch: 0.8, padim_lite: 0.5 } } } };
+      });
+    });
+    expect(metrics()["位置の絞り込み"]).toBe("手法 pca_patch");
+    const hint = [...document.querySelectorAll(".metrics dt")].find((dt) => dt.textContent === "位置の絞り込み")!.getAttribute("title")!;
+    expect(hint).toContain("そのまま 0.12、手法 pca_patch 0.80、手法 padim_lite 0.50");
+  });
+
+  it("shows no narrowing row for the other methods, and says when nothing narrows better", async () => {
+    await startApp();
+    expect(metrics()["位置の絞り込み"]).toBeUndefined();
+    document.body.innerHTML = "";
+    await startApp(undefined, (engine) => {
+      const plain = engine.analyzeAll.getMockImplementation()!;
+      engine.analyzeAll.mockImplementation(async (method, dataset, opts) => {
+        const r = await plain(method, dataset, opts);
+        return { ...r, fit: { ...r.fit, refine: { method: null, scores: { none: 0.3, pca_patch: 0.2 } } } };
+      });
+    });
+    expect(metrics()["位置の絞り込み"]).toBe("しない (絞っても良くならない)");
+  });
+
   it("defaults the allowed false-positive rate to 2%", async () => {
     await startApp();
     const select = document.querySelector<HTMLSelectElement>('select[aria-label="許容誤検出率"]')!;
@@ -264,7 +291,9 @@ describe("App", () => {
     await click("学習画像の点検");
     await click("計算する");
     expect(engine.fit).toHaveBeenCalledWith("padim_lite", DATASET.path, { size: 64, preprocess: "none", exclude: ["ok_5.png"] });
-    expect(metrics()["外したときの自動閾値"]).toBe("0.900 → 0.240"); // ok_4.png (0.24) sets it then
+    // Six training images: the auto threshold covers their fitted bound, a little above the
+    // highest (0.9); without ok_5.png the bound of 0.20..0.24 sets it.
+    expect(metrics()["外したときの自動閾値"]).toBe("0.904 → 0.252");
   });
 
   it("leaves a training image out, remembers it and puts it back", async () => {
@@ -727,7 +756,7 @@ describe("App around the analysis", () => {
     expect(error).toHaveBeenCalledWith("busy");
     await click("計算する");
     expect(engine.fit).toHaveBeenCalledTimes(2);
-    expect(metrics()["外したときの自動閾値"]).toBe("0.900 → 0.240");
+    expect(metrics()["外したときの自動閾値"]).toBe("0.904 → 0.252");
   });
 
   it("shows the error when the training images cannot be fetched", async () => {

@@ -75,10 +75,15 @@ def test_fit_calibrate_reuses_features(monkeypatch):
         return real(self, images)
 
     monkeypatch.setattr(pc.PatchcoreCnnDetector, "_features", counting)
-    det = pc.PatchcoreCnnDetector().fit_calibrate(_normals(6))
+    det = pc.PatchcoreCnnDetector({"refine": False}).fit_calibrate(_normals(6))
     assert calls == [6]  # once for all folds and the final fit
     assert len(det.calibration_maps_) == 6
     assert 0.05 <= det.auto_threshold_ <= 0.99
+    # Choosing how to narrow the regions: one more fit on 5 images, then 12 synthetic defects.
+    calls.clear()
+    det = pc.PatchcoreCnnDetector().fit_calibrate(_normals(6))
+    assert calls == [6, 5, 12]
+    assert set(det.refine_["scores"]) == {"none", "pca_patch", "padim_lite", "pixel_zscore"}
 
 
 def test_single_training_image_still_fits():

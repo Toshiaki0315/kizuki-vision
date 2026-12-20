@@ -275,6 +275,8 @@ def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any]
         "excluded_maps": [_map_b64(m) for m in _maps_in_chunks(det, data.train[left_out])],
         "fit_ms": state.fit_ms[key],
         "cached": cached,
+        # How the CNN methods narrow their defect regions (methods/refine.py); None for the others.
+        "refine": getattr(det, "refine_", None),
     }, det, data
 
 
@@ -306,14 +308,23 @@ def _maps_in_chunks(det: Any, images: Sequence[np.ndarray]) -> List[np.ndarray]:
     return maps
 
 
+def _focus_in_chunks(det: Any, images: Sequence[np.ndarray]) -> List[Optional[np.ndarray]]:
+    """``det.focus_masks`` (the pixels its regions narrow to) over INFER_CHUNK images at a time."""
+    focus: List[Optional[np.ndarray]] = []
+    for start in range(0, len(images), INFER_CHUNK):
+        focus.extend(det.focus_masks(np.stack(images[start:start + INFER_CHUNK])))
+    return focus
+
+
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit, det, data = _fit_loaded(state, req)
     images = []
     maps = []
     t0 = time.perf_counter()
     amaps = _maps_in_chunks(det, [img for _, img in data.test])
+    focus = _focus_in_chunks(det, [img for _, img in data.test])
     infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(amaps), 1), 2)
-    for (name, _img), amap in zip(data.test, amaps):
+    for (name, _img), amap, fmask in zip(data.test, amaps, focus):
         maps.append((name, amap))
         images.append({
             "image": name,
@@ -321,6 +332,8 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
             "input_png": data.input_png[name],
             "anomaly_map": _map_b64(amap),
             "gt_mask": data.gt_mask.get(name),
+            # Pixels each defect region narrows to (methods/refine.py); None: shown as found.
+            "focus_mask": None if fmask is None else _mask_b64(fmask),
             "inference_ms": infer_ms,
         })
     return {

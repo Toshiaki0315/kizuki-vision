@@ -5,7 +5,10 @@ import {
   extractBBoxes,
   iou,
   judge,
+  normalBound,
+  normalQuantile,
   regionScore,
+  SMALL_CALIBRATION,
   type ScoreMap,
 } from "./analysis";
 
@@ -36,6 +39,84 @@ describe("parity with methods/base.py", () => {
     const normals = parity.auto_threshold_fpr.normals.map(map);
     expect(autoThreshold(normals, c.min_area, c.allowed_fpr)).toBeCloseTo(c.auto_threshold, 6);
   });
+  it.each(parity.auto_threshold_many.cases)("auto threshold, many normals, min=$min_area allowed=$allowed_fpr", (c) => {
+    const normals = parity.auto_threshold_many.normals.map(map);
+    expect(normals.length).toBeGreaterThan(SMALL_CALIBRATION);
+    expect(autoThreshold(normals, c.min_area, c.allowed_fpr)).toBeCloseTo(c.auto_threshold, 6);
+  });
+  it.each(parity.normal_quantiles)("normal quantile p=$p", (c) => {
+    expect(normalQuantile(c.p)).toBeCloseTo(c.z, 9);
+  });
+  it.each(parity.normal_bounds)("normal bound $scores allowed=$allowed_fpr", (c) => {
+    const got = normalBound(c.scores, c.allowed_fpr);
+    if (c.bound === null) expect(got).toBeNull();
+    else expect(got).toBeCloseTo(c.bound, 9);
+  });
+});
+
+describe("regions narrowed to a focus (methods/refine.py)", () => {
+  it.each(parity.refine_cases)("$map thr=$threshold min=$min_area focus=$focus", (c) => {
+    const focus = Uint8Array.from(map(c.focus).data, (v) => (v >= c.focus_threshold ? 1 : 0));
+    expect(Array.from(judge(map(c.map), c.threshold, c.min_area, focus).mask)).toEqual(c.mask);
+  });
+
+  // 8x6: region A (rows 1-3, cols 1-3) with focus on its middle row, region B (cols 5-6) without focus.
+  const W = 8;
+  const data = new Float32Array(48).fill(0.1);
+  const at = (x: number, y: number) => y * W + x;
+  for (let y = 1; y <= 3; y++) for (let x = 1; x <= 3; x++) data[at(x, y)] = 0.9;
+  for (let y = 1; y <= 4; y++) for (let x = 5; x <= 6; x++) data[at(x, y)] = 0.8;
+  data[at(2, 2)] = 0.95;
+  const scoreMap: ScoreMap = { width: W, height: 6, data };
+  const focus = new Uint8Array(48);
+  for (let x = 0; x < 4; x++) focus[at(x, 2)] = 1; // the middle row of region A
+  focus[at(0, 5)] = 1; // outside every region
+
+  it("keeps the focus pixels of a region and a region without any whole", () => {
+    const j = judge(scoreMap, 0.5, 4, focus);
+    expect(j.label).toBe("NG");
+    expect(Array.from({ length: 3 }, (_, i) => j.mask[at(i + 1, 2)])).toEqual([1, 1, 1]);
+    expect(j.mask[at(1, 1)]).toBe(0);
+    expect(j.mask[at(0, 5)]).toBe(0);
+    expect(j.bboxes).toEqual([
+      { x: 5, y: 1, w: 2, h: 4, area: 8, maxScore: 0.8 },
+      { x: 1, y: 2, w: 3, h: 1, area: 3, maxScore: 0.95 },
+    ]);
+    expect(j.defectArea).toBe(11);
+  });
+
+  it("decides OK / NG on the regions as found, and changes nothing without a focus", () => {
+    // Region A has 9 px: NG at min area 9 although it narrows to 3 px.
+    const j = judge(scoreMap, 0.5, 9, focus);
+    expect(j.label).toBe("NG");
+    expect(j.bboxes).toEqual([{ x: 1, y: 2, w: 3, h: 1, area: 3, maxScore: 0.95 }]);
+    expect(judge(scoreMap, 0.5, 10, focus).label).toBe("OK");
+    expect(judge(scoreMap, 0.5, 4, null)).toEqual(judge(scoreMap, 0.5, 4));
+  });
+});
+
+describe("few normal images", () => {
+  const block = (v: number): ScoreMap => {
+    const data = new Float32Array(36).fill(0.1);
+    for (const i of [7, 8, 9, 13, 14, 15, 19, 20, 21]) data[i] = v;
+    return { width: 6, height: 6, data };
+  };
+
+  it("lifts the threshold to the fitted bound, never below the highest normal", () => {
+    const thr = autoThreshold([0.173, 0.174, 0.181].map(block), 9, 0.02);
+    expect(thr).toBeCloseTo((normalBound([0.181, 0.174, 0.173], 0.02) as number) + 1e-6, 5);
+    expect(thr).toBeGreaterThan(0.182);
+    expect(autoThreshold([0.5, 0.5, 0.5].map(block), 9)).toBeCloseTo(0.5, 5);
+  });
+
+  it("leaves the normals allowed to be NG out of the fit", () => {
+    expect(autoThreshold([...Array(9).fill(0.2), 0.95].map(block), 9, 0.1)).toBeCloseTo(0.2, 5);
+  });
+
+  it("rejects quantiles outside (0, 1)", () => {
+    expect(() => normalQuantile(0)).toThrow(RangeError);
+    expect(() => normalQuantile(1)).toThrow(RangeError);
+  });
 });
 
 describe("allowed false-positive rate", () => {
@@ -44,16 +125,17 @@ describe("allowed false-positive rate", () => {
     for (const i of [7, 8, 9, 13, 14, 15, 19, 20, 21]) data[i] = v;
     return { width: 6, height: 6, data };
   };
-  const peaks = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97];
+  // 25 maps, more than SMALL_CALIBRATION: the region scores alone set the threshold.
+  const peaks = [...Array(15).fill(0.1), 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97];
   const maps = peaks.map(block);
 
   it("lets that share of the normals be NG", () => {
     expect(autoThreshold(maps, 9)).toBeCloseTo(0.97, 5);
-    expect(autoThreshold(maps, 9, 0.1)).toBeCloseTo(0.95, 5);
-    expect(autoThreshold(maps, 9, 0.15)).toBeCloseTo(0.95, 5);
-    expect(autoThreshold(maps, 9, 0.2)).toBeCloseTo(0.9, 5);
+    expect(autoThreshold(maps, 9, 0.04)).toBeCloseTo(0.95, 5);
+    expect(autoThreshold(maps, 9, 0.06)).toBeCloseTo(0.95, 5);
+    expect(autoThreshold(maps, 9, 0.08)).toBeCloseTo(0.9, 5);
     // order of the maps does not matter (the search starts from the highest peaks)
-    expect(autoThreshold([...maps].reverse(), 9, 0.3)).toBeCloseTo(0.8, 5);
+    expect(autoThreshold([...maps].reverse(), 9, 0.12)).toBeCloseTo(0.8, 5);
   });
 
   it("rejects rates outside [0, 1)", () => {

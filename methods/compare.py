@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from methods.base import CALIBRATION_STRATEGIES, defect_mask
+from methods.refine import refine_regions
 from methods.registry import discover_methods
 from methods.run_method import IMAGE_EXTS, Size, load_folder, resize_to
 
@@ -111,7 +112,9 @@ def _evaluate(det, test_items, threshold, min_area, masks):
 
         img_iou = None
         if exp == "NG" and gt is not None:
-            img_iou = iou(defect_mask(amap >= res["applied_threshold"], min_area), gt)
+            # Regions narrowed as the GUI shows them (CNN methods: methods/refine.py).
+            regions = defect_mask(amap >= res["applied_threshold"], min_area)
+            img_iou = iou(refine_regions(regions, det.focus_masks(img[None])[0]), gt)
             ious.append(img_iou)
         if exp is not None:
             img_labels.append(exp == "NG")

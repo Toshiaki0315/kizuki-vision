@@ -28,7 +28,8 @@ def test_pixel_max_threshold_ignores_the_min_area():
     spot[0, 0] = 0.8  # one hot pixel: no region of 4 px, so the region rule ignores it
     flat = np.full((8, 8), 0.3)
     assert ct.pixel_max_threshold([spot, flat], 0.0) == pytest.approx(0.8 + 1e-6)
-    assert compute_auto_threshold([spot, flat], min_area=4) == pytest.approx(0.3 + 1e-6)
+    many = [spot] + [flat] * 20  # more than SMALL_CALIBRATION: the region rule alone
+    assert compute_auto_threshold(many, min_area=4) == pytest.approx(0.3 + 1e-6)
     # Like the region rule: allowed false positives skip the highest maps, clipped to [0.05, 0.99].
     assert ct.pixel_max_threshold([spot, flat], 0.5) == pytest.approx(0.3 + 1e-6)
     assert ct.pixel_max_threshold([np.zeros((2, 2))], 0.0) == 0.05

@@ -49,6 +49,16 @@ export interface FitResult {
   excluded_maps: ArrayLike<number>[];
   fit_ms: number;
   cached: boolean;
+  /** How the CNN methods narrow their regions (methods/refine.py); null for the others. */
+  refine?: RefineInfo | null;
+}
+
+/** The pixel-level method a CNN method narrows its regions with, chosen on synthetic defects. */
+export interface RefineInfo {
+  /** Its method id; null: the regions are shown as found (no method did better). */
+  method: string | null;
+  /** Mean IoU on the synthetic defects: "none" (as found) and every method tried. */
+  scores: Record<string, number>;
 }
 
 export interface ImageResult {
@@ -58,6 +68,8 @@ export interface ImageResult {
   input_png: string;
   anomaly_map: ArrayLike<number>;
   gt_mask: ArrayLike<number> | null;
+  /** Pixels each defect region narrows to (CNN methods); null: shown as found. */
+  focus_mask?: ArrayLike<number> | null;
   inference_ms: number;
 }
 
@@ -85,7 +97,7 @@ interface AnalysisWire {
     excluded?: string[];
     excluded_maps?: string[];
   };
-  images: Wire<ImageResult, "anomaly_map" | "gt_mask", string | null>[];
+  images: (Wire<ImageResult, "anomaly_map" | "gt_mask", string | null> & { focus_mask?: string | null })[];
   aspect?: number;
   pixel_auroc?: number | null;
   encoding?: { map: string; mask: string };
@@ -119,6 +131,7 @@ function decodeFit(fit: AnalysisWire["fit"]): FitResult {
     train_names: fit.train_names ?? null,
     excluded: fit.excluded ?? [],
     excluded_maps: (fit.excluded_maps ?? []).map(decodeMap),
+    refine: fit.refine ?? null,
   };
 }
 
@@ -133,6 +146,7 @@ function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
       ...im,
       anomaly_map: decodeMap(im.anomaly_map as string),
       gt_mask: im.gt_mask === null ? null : decodeMask(im.gt_mask),
+      focus_mask: im.focus_mask ? decodeMask(im.focus_mask) : null,
     })),
     aspect: wire.aspect,
     pixel_auroc: wire.pixel_auroc ?? null,

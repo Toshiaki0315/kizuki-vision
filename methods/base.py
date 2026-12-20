@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from statistics import NormalDist
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import time
 import numpy as np
 
@@ -157,6 +158,29 @@ def region_score(amap: np.ndarray, min_area: int = 20, connectivity: int = 8) ->
     return float(vals[lo])
 
 
+#: Up to this many normal maps, the auto threshold also covers a normal
+#: distribution fitted to their region scores (see ``normal_bound``).
+SMALL_CALIBRATION = 20
+#: The least tail that bound leaves above it (when no false positives are allowed).
+MIN_TAIL = 0.01
+
+
+def normal_bound(scores: Sequence[float], allowed_fpr: float) -> Optional[float]:
+    """Score a new normal image exceeds with probability ``max(allowed_fpr, MIN_TAIL)``, if few scores.
+
+    Just above the highest of ``n`` normal scores, a new normal image scores
+    higher with probability about ``1 / (n + 1)``: a quarter with three
+    training images, far more than the allowed rate. With 2..SMALL_CALIBRATION
+    scores this is the mean plus that upper quantile of a normal distribution
+    times the (sample) standard deviation; None otherwise, where the scores
+    themselves show the tail well enough (measured in TASKS.md).
+    """
+    if not 2 <= len(scores) <= SMALL_CALIBRATION:
+        return None
+    z = NormalDist().inv_cdf(1.0 - max(allowed_fpr, MIN_TAIL))
+    return float(np.mean(scores) + z * np.std(scores, ddof=1))
+
+
 def compute_auto_threshold(normal_maps: List[np.ndarray], min_area: int = 20, allowed_fpr: float = 0.0) -> float:
     """Smallest threshold at which the given normal score maps are judged OK.
 
@@ -164,7 +188,8 @@ def compute_auto_threshold(normal_maps: List[np.ndarray], min_area: int = 20, al
     ``floor(allowed_fpr * n)`` of the ``n`` maps may be NG, so a few odd normal
     images do not drag the threshold up. Uses the ``region_score`` of the maps,
     so isolated hot pixels that could never form a defect of ``min_area`` pixels
-    do not raise the threshold. Clipped to [0.05, 0.99].
+    do not raise the threshold. With few maps it is raised to ``normal_bound``
+    of the scores that must be OK. Clipped to [0.05, 0.99].
     """
     if not 0.0 <= allowed_fpr < 1.0:
         raise ValueError(f"allowed_fpr must be in [0, 1): {allowed_fpr}")
@@ -172,7 +197,12 @@ def compute_auto_threshold(normal_maps: List[np.ndarray], min_area: int = 20, al
         return 0.5
     scores = sorted((region_score(np.nan_to_num(m, nan=0.0), min_area) for m in normal_maps), reverse=True)
     allowed_ng = int(np.floor(allowed_fpr * len(scores) + 1e-9))
-    return round(float(np.clip(scores[allowed_ng] + 1e-6, 0.05, 0.99)), 6)
+    threshold = scores[allowed_ng]
+    if len(scores) <= SMALL_CALIBRATION:
+        bound = normal_bound(scores[allowed_ng:], allowed_fpr)
+        if bound is not None:
+            threshold = max(threshold, bound)
+    return round(float(np.clip(threshold + 1e-6, 0.05, 0.99)), 6)
 
 
 @dataclass
@@ -229,6 +259,10 @@ class VisualAnomalyDetectorBase(ABC):
     def anomaly_maps(self, images: np.ndarray) -> List[np.ndarray]:
         """``anomaly_map`` of every image; methods that batch well (CNN) override this."""
         return [self.anomaly_map(im) for im in images]
+
+    def focus_masks(self, images: np.ndarray) -> List[Optional[np.ndarray]]:
+        """Per image, the pixels its defect regions narrow to (``refine.refine_regions``); None: as they are."""
+        return [None] * len(images)
 
     def calibrate(
         self,

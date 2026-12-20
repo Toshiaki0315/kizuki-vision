@@ -17,6 +17,10 @@ serde_json = "1"
 tauri-plugin-dialog = "2"
 base64 = "0.21"
 
+[dev-dependencies]
+# tauri::test: the commands are tested through IPC on a mock runtime (src/lib.rs).
+tauri = { version = "2", features = ["test"] }
+
 # Xcode 27's `strip` removes the Rust metadata from proc-macro dylibs, so rustc
 # fails with E0463 "can't find crate" in release builds. Keep proc macros and
 # build scripts unstripped; the app binary itself is still stripped.

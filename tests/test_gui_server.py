@@ -154,6 +154,23 @@ def test_analyze_all_returns_maps_images_and_ground_truth(dataset):
     )
 
 
+def test_analysis_sends_the_focus_regions_narrow_to(dataset, monkeypatch):
+    from methods.pixel_zscore import PixelZscoreDetector
+    state = gs.EngineState()
+    res = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    assert res["fit"]["refine"] is None
+    assert all(im["focus_mask"] is None for im in res["images"])
+
+    focus = np.zeros((32, 32), dtype=bool)
+    focus[8:16, 8:24] = True
+    monkeypatch.setattr(PixelZscoreDetector, "focus_masks", lambda self, images: [focus] * len(images))
+    monkeypatch.setattr(PixelZscoreDetector, "refine_", {"method": "pca_patch", "scores": {"none": 0.1, "pca_patch": 0.8}}, raising=False)
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    assert res["fit"]["refine"] == {"method": "pca_patch", "scores": {"none": 0.1, "pca_patch": 0.8}}
+    sent = _mask(res["images"][0]["focus_mask"])
+    assert sent.size == 32 * 32 and sent.sum() == 8 * 16
+
+
 def test_maps_are_sent_as_compact_uint16(dataset):
     state = gs.EngineState()
     res = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]

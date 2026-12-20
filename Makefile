@@ -1,4 +1,4 @@
-.PHONY: dev app dmg engine-bundle test test-py test-ts coverage-ts test-rs lint setup-py samples screws compare check-licenses
+.PHONY: dev app dmg engine-bundle test test-py test-ts coverage-ts test-rs coverage-rs lint setup-py samples screws compare check-licenses
 
 APP_BUNDLE := src-tauri/target/release/bundle/macos/Kizuki-Vision.app
 DMG_DIR := src-tauri/target/release/bundle/dmg
@@ -57,6 +57,10 @@ coverage-ts:
 
 test-rs:
 	cd src-tauri && cargo test
+
+# Rust coverage (cargo install cargo-llvm-cov); fails below 90% of lines or regions, as in CI.
+coverage-rs:
+	cd src-tauri && cargo llvm-cov --ignore-filename-regex 'main\.rs' --fail-under-lines 90 --fail-under-regions 90
 
 test: test-py test-ts test-rs
 

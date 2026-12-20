@@ -18,6 +18,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 
 from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.refine import RefinedLocalization
 
 WEIGHTS_URL = "https://download.pytorch.org/models/resnet18-f37072fd.pth"
 WEIGHTS_FILE = "resnet18-f37072fd.pth"
@@ -146,7 +147,7 @@ def cnn_features(images: np.ndarray, size: int):
     return torch.cat(out, dim=0)
 
 
-class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
+class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
     METADATA = VisualMethodMetadata(
         id="patchcore_cnn",
         category="deep",
@@ -163,6 +164,7 @@ class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
             "そこで各パッチの距離に「近傍 (3×3 パッチ) の最大値に対する比」を掛けて裾を弱め、欠陥の位置を絞ります。"
             "距離マップを元の解像度に拡大してガウスぼかしをかけ、正常パッチどうしの距離分布 (別の画像の最近傍) で 0〜1 に正規化します。"
             "Apple Silicon では GPU (MPS) で計算します。"
+            "それでも数画素の欠陥は実物より広く出るので、" + "学習時に、学習画像の 2 割に疑似欠陥 (画像の別の場所の小片を色をずらして貼ったもの。部品のある画像では部品の上) を作り、残りで学習したモデルで、画素単位の手法 (PCA パッチ再構成・PaDiM-Lite・画素 Z スコア) で検出領域を絞ったときの IoU を比べます。いちばん良い手法 (どれも絞らないより良くなければ絞らない) を選び、判定はそのまま、検出した各領域をその手法も異常とした画素だけに絞って表示します (その画素がない領域はそのまま)。"
         ),
         algorithm_en=(
             "Upscales the image to input_size on the long side, concatenates ResNet18 layer2 (1/8) and upsampled layer3 (1/16) "
@@ -171,7 +173,8 @@ class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
             "A CNN feature sees a wide neighbourhood, so even a small defect raises the distance of the patches around it; "
             "each distance is multiplied by its ratio to the highest distance among its 3x3 neighbours to cut those slopes "
             "and tighten the defect region. The distance map is upsampled, Gaussian-smoothed and normalized by the distribution of "
-            "normal-to-other-normal-image distances. Runs on the Apple Silicon GPU (MPS)."
+            "normal-to-other-normal-image distances. Runs on the Apple Silicon GPU (MPS). "
+            "Defects of a few pixels still come out larger than they are, so: When fitting, synthetic defects (a small piece of the image pasted elsewhere with its colour shifted, on the part when there is one) are put into a fifth of the training images, and models fitted on the rest compare the IoU of the detected regions narrowed by a pixel-level method (PCA patch reconstruction, PaDiM-Lite, pixel z-score). The best one is chosen (none unless it beats the regions as they are); the verdict stays, and each detected region is shown narrowed to the pixels that method also flags (kept whole when it flags none)."
         ),
         pros_ja=["向きや位置が多少ばらついても、形や質感の違いを捉えやすい", "MVTec AD などで高精度な教師なし外観検査の代表手法", "学習は特徴の保存だけで速い"],
         pros_en=["Robust to moderate pose / position changes; sees shape and texture", "State-of-the-art paradigm on MVTec AD", "Training only stores features, so it is fast"],
@@ -186,6 +189,7 @@ class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
             "headroom": 2.0,
             "ref_samples": 4096,
             "seed": 0,
+            "refine": True,
         },
     )
 

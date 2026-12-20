@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { AnalysisResult } from "./engine";
 import { Session, SessionCache } from "./session";
 
-// 4x4 maps: "ng" has a 2x2 hot square, "ok" is flat. Normals are flat 0.2 with one hot pixel.
+// 4x4 maps: "ng" has a 2x2 hot square, "ok" is flat. Normals are flat 0.2, the second with
+// one hot pixel; 22 of them, more than SMALL_CALIBRATION, so no fitted bound lifts the
+// auto threshold above the highest normal region (analysis.test.ts covers that).
+const NORMALS = 22;
 const W = 4;
 const flat = (v: number) => Array(16).fill(v);
 const ngMap = flat(0.1);
@@ -19,7 +22,7 @@ const result: AnalysisResult = {
     height: W,
     auto_threshold: 0.600001,
     calibration: { strategy: "loo", folds: 2, n_images: 2, min_area: 20 },
-    calibration_maps: [flat(0.2), hot],
+    calibration_maps: [flat(0.2), hot, ...Array.from({ length: NORMALS - 2 }, () => flat(0.2))],
     train_names: null,
     excluded: [],
     excluded_maps: [],
@@ -65,6 +68,19 @@ describe("Session", () => {
     expect(unlabeled.judgement.label).toBe("NG");
   });
 
+  it("narrows each region to the image's focus, for the views and the IoU", () => {
+    const focus = new Uint8Array(16);
+    [5, 6, 9].forEach((i) => (focus[i] = 1)); // exactly the ground truth
+    const images = result.images.map((im, i) => (i === 0 ? { ...im, focus_mask: focus } : im));
+    const s = new Session({ ...result, images }, 2);
+    s.setThreshold(0.5);
+    const [ng] = s.evaluateAll();
+    expect(ng.judgement.defectArea).toBe(3);
+    expect(ng.iou).toBe(1);
+    s.setMinArea(4); // the region as found (4 px) still decides the verdict
+    expect(s.evaluate(0).judgement.label).toBe("NG");
+  });
+
   it("summarizes the dataset and reacts to min area", () => {
     const s = new Session(result, 2);
     s.setThreshold(0.5);
@@ -98,17 +114,17 @@ describe("Session", () => {
 
   it("scores the held-out normals the auto threshold comes from", () => {
     const s = new Session(result, 1);
-    expect(s.calibrationScores().map((v) => +v.toFixed(6))).toEqual([0.2, 0.6]);
+    expect(s.calibrationScores().map((v) => +v.toFixed(6)).slice(0, 3)).toEqual([0.2, 0.6, 0.2]);
     expect(Math.max(...s.calibrationScores())).toBeCloseTo(s.autoThreshold(), 5);
     s.setMinArea(2);
-    expect(s.calibrationScores().map((v) => +v.toFixed(6))).toEqual([0.2, 0.2]);
+    expect(new Set(s.calibrationScores().map((v) => +v.toFixed(6)))).toEqual(new Set([0.2]));
   });
 
   it("lowers the auto threshold when some normals may be NG", () => {
     const s = new Session(result, 1);
     expect(s.allowedFpr).toBe(0);
     expect(s.threshold).toBeCloseTo(0.600001, 6);
-    s.setAllowedFpr(0.5); // one of the two normals may be NG: the flat 0.2 one decides
+    s.setAllowedFpr(0.5); // half the normals may be NG: a flat 0.2 one decides
     expect(s.threshold).toBeCloseTo(0.200001, 6);
     s.setThreshold(0.4);
     s.setAllowedFpr(0);
@@ -122,9 +138,9 @@ describe("Session", () => {
     expect(s.autoThreshold()).toBeCloseTo(0.600001, 6); // set by the normal with the hot pixel
     expect(s.autoThresholdWithout(1)).toBeCloseTo(0.200001, 6);
     expect(s.autoThresholdWithout(0)).toBeCloseTo(0.600001, 6);
-    s.setAllowedFpr(0.5);
-    expect(s.autoThreshold()).toBeCloseTo(0.200001, 6); // one of the two may be NG
-    expect(s.autoThresholdWithout(0)).toBeCloseTo(0.600001, 6); // floor(0.5 * 1) = 0 may be NG
+    s.setAllowedFpr(0.046);
+    expect(s.autoThreshold()).toBeCloseTo(0.200001, 6); // floor(0.046 * 22) = 1 may be NG
+    expect(s.autoThresholdWithout(0)).toBeCloseTo(0.600001, 6); // floor(0.046 * 21) = 0 may be NG
   });
 
   it("judges a training image's held-out map with the current settings", () => {
@@ -139,7 +155,7 @@ describe("Session", () => {
   });
 
   it("knows how many training images were scored", () => {
-    expect(new Session(result, 1).trainingCount).toBe(2);
+    expect(new Session(result, 1).trainingCount).toBe(NORMALS);
   });
 
   it("scores and judges the left-out training images apart from the fit's own", () => {
@@ -147,7 +163,7 @@ describe("Session", () => {
     [0, 1, 4, 5].forEach((i) => (left[i] = 0.9));
     const r = { ...result, fit: { ...result.fit, excluded: ["bad.png"], excluded_maps: [left] } };
     const s = new Session(r, 1);
-    expect(s.trainingCount).toBe(2);
+    expect(s.trainingCount).toBe(NORMALS);
     expect(s.excludedScores()[0]).toBeCloseTo(0.9, 6); // maps are float32
     s.setThreshold(0.5);
     expect(s.judgeTraining(0, true).label).toBe("NG");
@@ -161,13 +177,13 @@ describe("Session", () => {
     const s = new Session(result, 1);
     expect(s.setsAutoThreshold(1)).toBe(true); // the hot pixel
     expect(s.setsAutoThreshold(0)).toBe(false);
-    s.setAllowedFpr(0.5); // one of the two may be NG: the flat one sets it now
+    s.setAllowedFpr(0.5); // half may be NG: a flat one sets it now
     expect(s.setsAutoThreshold(1)).toBe(false);
   });
 
   it("computes the auto threshold of another fit with its own settings", () => {
     const s = new Session(result, 1);
-    const other = { ...result.fit, calibration_maps: [flat(0.3), flat(0.1)] };
+    const other = { ...result.fit, calibration_maps: [flat(0.3), ...Array.from({ length: 20 }, () => flat(0.1))] };
     expect(s.autoThresholdOf(other)).toBeCloseTo(0.300001, 6);
     s.setMinArea(17); // no region that big: the floor
     expect(s.autoThresholdOf(other)).toBeCloseTo(0.05, 6);

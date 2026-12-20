@@ -48,7 +48,8 @@ describe("compareRow", () => {
     const row = compareRow(result("good", 0.9), 2);
     expect(row).toEqual({
       method: "good",
-      autoThreshold: 0.300001,
+      // Two normals (0.2, 0.3): their fitted bound, mean + z(0.99) * sd, not just above 0.3.
+      autoThreshold: 0.414499,
       imageAuroc: 1,
       pixelAuroc: null,
       accuracy: 2 / 3,

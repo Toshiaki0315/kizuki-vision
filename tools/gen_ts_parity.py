@@ -14,7 +14,10 @@ from typing import Any, Dict
 
 import numpy as np
 
-from methods.base import compute_auto_threshold, extract_bboxes, region_score
+from statistics import NormalDist
+
+from methods.base import SMALL_CALIBRATION, compute_auto_threshold, defect_mask, extract_bboxes, normal_bound, region_score
+from methods.refine import refine_regions
 from methods.compare import auroc
 
 FIXTURE = Path(__file__).resolve().parents[1] / "src" / "lib" / "__fixtures__" / "parity.json"
@@ -58,6 +61,29 @@ def build() -> Dict[str, Any]:
          "auto_threshold": compute_auto_threshold([maps[k] for k in all_maps], a, allowed_fpr=r)}
         for a in (1, 12) for r in (0.0, 0.25, 0.5, 0.75)
     ]
+    # More maps than SMALL_CALIBRATION: no fitted bound (the four maps, six times over).
+    many = all_maps * 6
+    assert len(many) > SMALL_CALIBRATION
+    many_autos = [
+        {"min_area": a, "allowed_fpr": r,
+         "auto_threshold": compute_auto_threshold([maps[k] for k in many], a, allowed_fpr=r)}
+        for a in (1, 12) for r in (0.0, 0.05, 0.25)
+    ]
+    # Every branch of AS241 (statistics.NormalDist.inv_cdf), which the TS port copies.
+    quantiles = [{"p": p, "z": NormalDist().inv_cdf(p)} for p in (1e-30, 1e-12, 0.001, 0.02, 0.3, 0.5, 0.9, 0.99, 1 - 1e-12)]
+    bounds = [
+        {"scores": s, "allowed_fpr": r, "bound": normal_bound(s, r)}
+        for s in ([0.173, 0.174, 0.181], [0.2, 0.25], [0.5], [0.3] * 21) for r in (0.0, 0.02, 0.1)
+    ]
+    # Regions narrowed to a focus (methods/refine.py): the focus is another map's high pixels.
+    refine_cases = [
+        {"map": m, "threshold": t, "min_area": a, "focus": f, "focus_threshold": ft,
+         "mask": refine_regions(defect_mask(maps[m] >= t, a), maps[f] >= ft).ravel().astype(int).tolist()}
+        for m, t, a, f, ft in [
+            ("blob", 0.5, 5, "diag", 0.75), ("blob", 0.3, 1, "noise", 0.25), ("diag", 0.75, 12, "blob", 0.8),
+            ("blob", 0.75, 5, "flat", 0.5),  # no focus pixel at all: every region whole
+        ]
+    ]
     rng = np.random.default_rng(7)
     auroc_inputs = [
         ([1, 1, 0, 0], [0.9, 0.8, 0.3, 0.1]),  # perfect
@@ -75,6 +101,10 @@ def build() -> Dict[str, Any]:
         "region_scores": scores,
         "auto_threshold": {"normals": ["noise", "flat"], "cases": autos},
         "auto_threshold_fpr": {"normals": all_maps, "cases": fpr_autos},
+        "auto_threshold_many": {"normals": many, "cases": many_autos},
+        "normal_quantiles": quantiles,
+        "normal_bounds": bounds,
+        "refine_cases": refine_cases,
     }
 
 

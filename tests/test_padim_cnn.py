@@ -119,7 +119,7 @@ def test_fit_calibrate_runs_the_cnn_once_for_training(monkeypatch):
     calls = []
     real = pd.PadimCnnDetector._features
     monkeypatch.setattr(pd.PadimCnnDetector, "_features", lambda self, x: calls.append(len(x)) or real(self, x))
-    pd.PadimCnnDetector().fit_calibrate(_normals(6), min_area=4)
+    pd.PadimCnnDetector({"refine": False}).fit_calibrate(_normals(6), min_area=4)
     assert calls == [6]
 
 

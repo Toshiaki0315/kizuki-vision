@@ -1,15 +1,16 @@
 /**
  * Kizuki-Vision main window: the state, the actions and the layout. The parts it
- * draws are in setup.ts (first run), lists.ts (the left list), compareView.ts
+ * draws are in setup.ts (first run), lists.ts (the left list), trainingCheck.ts
+ * (the training-image check), compareView.ts
  * (the comparison panel), exportRun.ts (writing an export) and parts.ts.
  */
 import { compareRow, CompareRowCache, sortRows, type CompareRow } from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
-import { PREPROCESSING, type AnalysisOptions, type ExportFile, type FitResult, type TrainImage, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
+import { PREPROCESSING, type AnalysisOptions, type ExportFile, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
 import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
-import { labelConsensus, trainingConsensus, trustedMethods, typicalNormal, type LabelVotes, type TrainingVotes } from "../lib/consensus";
-import { readExclusions, toggled, writeExclusions } from "../lib/exclusions";
-import { inspectTraining, upperFence, type TrainingRow } from "../lib/inspection";
+import { labelConsensus, trainingConsensus, trustedMethods, typicalNormal, type LabelVotes } from "../lib/consensus";
+import { readExclusions, writeExclusions } from "../lib/exclusions";
+import { inspectTraining } from "../lib/inspection";
 import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
 import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution } from "../lib/resolution";
@@ -22,9 +23,10 @@ import { compareControls, compareTable, nextSort, recommendation, searchResult, 
 import { fmt, h, pct } from "./dom";
 import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, HIST_PAD, VIEW_SIZE } from "./draw";
 import { failureMessage, imageFile, runExport } from "./exportRun";
-import { labelItem, legendItem, methodList, needCompare, testItem, trainingItem, votesItem } from "./lists";
+import { labelItem, legendItem, methodList, needCompare, testItem } from "./lists";
 import { appHeader, metricRow, withCi, type Tr } from "./parts";
 import { setupMain, type SetupState } from "./setup";
+import { TrainingCheck, trainingInputs } from "./trainingCheck";
 
 /** localStorage key: whether the export section is unfolded. */
 const EXPORT_OPEN_KEY = "kizuki.exportOpen";
@@ -75,20 +77,11 @@ export class App {
   private imageIdx = 0;
   /** The left list shows the test images or the training images (to check the normal set). */
   private listMode: ListMode = "test";
-  /** The training check ranks by the current method or by all analysed (trusted) methods. */
-  private trainScope: "method" | "all" = "method";
   /** Selected row of the label check (a test image index); null selects the most doubtful. */
   private labelSel: number | null = null;
   private readonly sessionCache = new SessionCache();
-  /** Selected training image by name; null selects the highest-scoring one. */
-  private trainSel: string | null = null;
-  /** Training images of the current dataset and options, fetched when the check is opened. */
-  private trainImages: { key: string; images: TrainImage[] } | null = null;
-  private trainLoading: string | null = null;
-  /** Options key whose training images failed to load: not retried until the tab is opened again. */
-  private trainFailed: string | null = null;
-  /** Exact what-if fits: the current fit with one more training image left out. */
-  private whatIf = new Map<string, FitResult | "pending" | "error">();
+  /** The training-image check (the left list's second tab). */
+  private readonly training: TrainingCheck;
   private session: Session | null = null;
   private minArea = DEFAULT_MIN_AREA;
   /** Long side of the analysis image in pixels. */
@@ -140,6 +133,25 @@ export class App {
     this.store = new ResultStore(engine);
     this.minArea = scaleMinArea(DEFAULT_MIN_AREA, RESOLUTIONS[0], this.size);
     this.catalog = new DatasetCatalog(engine, localStorage);
+    this.training = new TrainingCheck({
+      t: this.t,
+      engine,
+      refs: () => this.refs,
+      current: () => ({ datasetPath: this.datasetPath, methodId: this.methodId, options: this.options }),
+      exclusions: () => this.exclusions,
+      setExclusions: (names) => this.setExclusions(names),
+      busy: () => this.loading !== null,
+      drawToken: () => this.token,
+      showing: () => this.listMode === "train",
+      update: () => this.update(),
+      setError: (e) => this.setError(e),
+      consensus: () => this.consensusSessions(),
+      needCompare: (analysed) => this.needCompare(analysed),
+      partialNote: (analysed) => this.partialNote(analysed),
+      methodList: (ids, of) => this.methodList(ids, of),
+      listHeader: (legend, extra, columns) => this.listHeader(legend, extra, columns),
+      drawScores: (selected) => this.drawScores(selected),
+    });
   }
 
   /** Messages in the current language (a bound function, to hand to the view parts). */
@@ -338,7 +350,7 @@ export class App {
   private selectDataset(path: string) {
     this.datasetPath = path;
     this.imageIdx = 0;
-    this.trainSel = null;
+    this.training.clearSelection();
     this.session = null;
     this.cancelCompare();
     this.cancelSearch();
@@ -768,28 +780,6 @@ export class App {
     );
   }
 
-  /** The score chart while checking the training images: their held-out scores and the outlier line. */
-  private drawTrainingScores(s: Session, scores: number[], fence: number | null, selected: TrainingRow) {
-    const excluded = s.excludedScores();
-    this.refs.histogramHint.textContent = this.t("trainHistogramHint");
-    drawHistogram(this.refs.histogram, {
-      normal: scores,
-      defect: excluded,
-      threshold: s.threshold,
-      auto: s.autoThreshold(),
-      selected: selected.score,
-      fence,
-    });
-    this.refs.histogramLegend.replaceChildren(
-      legendItem("normal", this.t("trainHistogramKept", { n: scores.length })),
-      ...(excluded.length > 0 ? [legendItem("defect", this.t("trainHistogramExcluded", { n: excluded.length }))] : []),
-      ...(fence !== null ? [legendItem("fence", this.t("trainFence"))] : []),
-      legendItem("threshold", this.t("histogramThreshold")),
-      legendItem("auto", this.t("histogramAuto")),
-      legendItem("selected", this.t("histogramSelected")),
-    );
-  }
-
   private syncSliders() {
     const s = this.session;
     const r = this.refs;
@@ -823,7 +813,7 @@ export class App {
     const s = this.session;
     if (!s) return;
     this.renderSummary(s);
-    if (this.listMode === "train") this.updateTraining(s);
+    if (this.listMode === "train") this.training.render(s);
     else if (this.listMode === "labels") this.updateLabels(s);
     else this.updateTest(s);
   }
@@ -852,18 +842,6 @@ export class App {
     return { analysed: sessions.length, trusted: sessions.filter((x) => trusted.has(x.result.fit.method)) };
   }
 
-  private trainingInputs(trusted: Session[]) {
-    return trusted
-      .filter((x) => x.result.fit.train_names !== null)
-      .map((x) => ({
-        method: x.result.fit.method,
-        names: x.result.fit.train_names!,
-        scores: x.calibrationScores(),
-        excludedNames: x.result.fit.excluded,
-        excludedScores: x.excludedScores(),
-      }));
-  }
-
   private labelInputs(trusted: Session[]) {
     return trusted.map((x) => ({
       method: x.result.fit.method,
@@ -880,7 +858,7 @@ export class App {
     const names = s.result.fit.train_names;
     if (names) {
       const rows = inspectTraining(names, s.calibrationScores(), { names: s.result.fit.excluded, scores: s.excludedScores() });
-      const votes = analysed >= 2 ? trainingConsensus(this.trainingInputs(trusted)) : null;
+      const votes = analysed >= 2 ? trainingConsensus(trainingInputs(trusted)) : null;
       files.push({ path: "training_check.csv", text: toCsv(trainingCheckTable(rows, votes, methodName, tr)) });
     }
     if (analysed >= 2) {
@@ -919,11 +897,7 @@ export class App {
     if (mode === this.listMode) return;
     this.listMode = mode;
     // Start the checks at the most suspicious image.
-    if (mode === "train") {
-      this.trainSel = null;
-      // Opening the tab again tries the images again after a failure.
-      this.trainFailed = null;
-    }
+    if (mode === "train") this.training.open();
     if (mode === "labels") this.labelSel = null;
     this.update();
   }
@@ -932,179 +906,6 @@ export class App {
   private listHeader(legend: Node | string, extra: Node[], columns: [MessageKey, MessageKey, MessageKey]) {
     this.refs.listLegend.replaceChildren(...extra, legend, ...this.exclusionNote());
     this.refs.listHead.replaceChildren(...columns.map((k) => h("span", {}, this.t(k))));
-  }
-
-  private get trainKey(): string {
-    return `${this.datasetPath}|${this.size}|${this.preprocess}`;
-  }
-
-  /** Fetch the training images for the check (once per dataset and options). */
-  private async loadTrainImages(): Promise<void> {
-    const key = this.trainKey;
-    if (this.trainImages?.key === key || this.trainLoading === key || this.trainFailed === key) return;
-    this.trainLoading = key;
-    try {
-      const images = await this.engine.trainImages(this.dataset.path, this.options);
-      if (this.trainKey === key) this.trainImages = { key, images };
-    } catch (e) {
-      // Redrawing would ask again at once, and again: remember the failure instead.
-      this.trainFailed = key;
-      if (this.trainKey === key) this.setError(e);
-    } finally {
-      if (this.trainLoading === key) this.trainLoading = null;
-    }
-    this.update();
-  }
-
-  /** The training images ranked by their held-out score, with outliers to look at. */
-  private updateTraining(s: Session) {
-    const fit = s.result.fit;
-    const imgs = this.trainImages?.key === this.trainKey ? this.trainImages.images : null;
-    const all = this.trainScope === "all";
-    const scopeButton = (scope: "method" | "all", label: MessageKey) =>
-      h(
-        "button",
-        {
-          class: `scope${this.trainScope === scope ? " active" : ""}`,
-          "aria-pressed": this.trainScope === scope ? "true" : "false",
-          onclick: () => ((this.trainScope = scope), (this.trainSel = null), this.update()),
-        },
-        this.t(label),
-      );
-    const consensus = all ? this.consensusSessions() : null;
-    this.listHeader(
-      this.t(all ? "trainLegendAll" : "trainLegend") + (fit.calibration.strategy === "in_sample" ? ` ${this.t("trainInSample")}` : ""),
-      [h("span", { class: "scope-switch" }, scopeButton("method", "trainScopeMethod"), scopeButton("all", "trainScopeAll"))],
-      ["imageHeader", all ? "consensusVotesHeader" : "trainScoreHeader", "trainCheckHeader"],
-    );
-    const byName = new Map((imgs ?? []).map((im) => [im.image, im]));
-    // An older engine sends no names: then the maps follow the training images' order.
-    const names = fit.train_names ?? (imgs && imgs.length === s.trainingCount ? imgs.map((im) => im.image) : null);
-    if (!imgs || !names || ![...names, ...fit.excluded].every((n) => byName.has(n))) {
-      this.drawScores(-1);
-      const failed = this.trainFailed === this.trainKey;
-      this.refs.images.replaceChildren(h("li", { class: "muted" }, this.t(failed ? "trainLoadFailed" : "trainLoading")));
-      void this.loadTrainImages();
-      return;
-    }
-    const scores = s.calibrationScores();
-    const rows = inspectTraining(names, scores, { names: fit.excluded, scores: s.excludedScores() });
-    const fence = upperFence(scores);
-    let votes: TrainingVotes[] | null = null;
-    if (consensus && consensus.analysed >= 2) {
-      votes = trainingConsensus(this.trainingInputs(consensus.trusted)).filter((v) => byName.has(v.image));
-    }
-    const order = votes ? votes.map((v) => v.image) : rows.map((r) => r.image);
-    const sel = order.includes(this.trainSel ?? "") ? this.trainSel! : order[0];
-    // While all methods are still to be compared, keep "none chosen" so the top row is picked afterwards.
-    if (!consensus || votes) this.trainSel = sel;
-    const row = rows.find((r) => r.image === sel)!;
-    this.drawTrainingScores(s, scores, fence, row);
-    const select = (image: string) => () => ((this.trainSel = image), this.update());
-    if (consensus && !votes) this.refs.images.replaceChildren(this.needCompare(consensus.analysed));
-    else if (votes && consensus)
-      this.refs.images.replaceChildren(
-        ...this.partialNote(consensus.analysed),
-        ...votes.map((v) =>
-          h("li", {}, votesItem(this.t, v, this.methodList(v.flaggedBy, v.voters), v.image === this.trainSel, select(v.image))),
-        ),
-      );
-    else
-      this.refs.images.replaceChildren(
-        ...rows.map((r) => h("li", {}, trainingItem(this.t, r, s.threshold, r.image === this.trainSel, select(r.image)))),
-      );
-    const vote = votes?.find((v) => v.image === row.image) ?? null;
-    this.renderTrainingView(s, row, byName.get(row.image)!, sel);
-    this.renderTrainingMetrics(s, row, fence, vote);
-  }
-
-  /** The training image `row` in the views: its held-out map and what the current threshold finds. */
-  private renderTrainingView(s: Session, row: TrainingRow, img: TrainImage, sel: string) {
-    const map = s.trainingMap(row.index, row.excluded);
-    const j = s.judgeTraining(row.index, row.excluded);
-    this.refs.viewTitle.replaceChildren(
-      `${this.t("trainCheck")} — ${img.image}`,
-      h("span", { class: "muted" }, `  ${this.t(row.excluded ? "trainViewNoteExcluded" : "trainViewNote")}`),
-    );
-    const aspect = s.result.aspect ?? 1;
-    drawHeatmap(this.refs.views.heatmap, map.data, map.width, map.height, aspect);
-    const token = this.token;
-    void decodePng(img.input_png).then((input) => {
-      if (token !== this.token || this.listMode !== "train" || sel !== (this.trainSel ?? sel)) return;
-      drawInput(this.refs.views.input, input, aspect);
-      drawDetected(this.refs.views.detected, input, j.mask, j.bboxes, null, aspect);
-    });
-  }
-
-  /** The facts about training image `row`, and the button that leaves it out (or puts it back). */
-  private renderTrainingMetrics(s: Session, row: TrainingRow, fence: number | null, vote: TrainingVotes | null) {
-    const j = s.judgeTraining(row.index, row.excluded);
-    const exclusions = s.result.fit.excluded;
-    const toggle = h(
-      "button",
-      {
-        class: "action exclude-toggle",
-        disabled: this.loading !== null || (!row.excluded && s.trainingCount <= 1),
-        onclick: () => this.setExclusions(toggled(exclusions, row.image)),
-      },
-      this.t(row.excluded ? "trainRestore" : "trainExclude"),
-    );
-    const setsAuto = s.setsAutoThreshold(row.index);
-    const facts = row.excluded
-      ? [...metricRow(this.t("trainState"), this.t("trainExcludedState"), "muted"), ...metricRow(this.t("trainScoreHeader"), fmt(row.score))]
-      : [
-          ...metricRow(this.t("trainRank"), `${row.rank} / ${s.trainingCount}`),
-          ...metricRow(this.t("trainScoreHeader"), fmt(row.score), row.outlier ? "bad" : ""),
-          ...metricRow(this.t("trainFence"), fmt(fence)),
-          h("dt", { title: this.t("trainSetsAutoHint") }, this.t("trainSetsAuto")),
-          h("dd", { class: setsAuto ? "bad" : "" }, this.t(setsAuto ? "yes" : "no")),
-          h("dt", { title: this.t("trainWithoutHint") }, this.t("trainWithout")),
-          h("dd", { class: "nowrap" }, this.whatIfValue(s, row.image)),
-        ];
-    this.refs.metrics.replaceChildren(
-      ...(vote ? metricRow(this.t("consensusFlaggedBy"), this.methodList(vote.flaggedBy, vote.voters), vote.suspicious ? "bad" : "") : []),
-      ...metricRow(this.t("status"), j.label, `status ${j.label.toLowerCase()}`),
-      ...facts,
-      ...metricRow(this.t("maxScore"), fmt(j.maxScore)),
-      ...metricRow(this.t("defectArea"), `${j.defectArea} px`),
-      h("dd", { class: "full" }, toggle),
-    );
-  }
-
-  private whatIfKey(image: string): string {
-    return JSON.stringify([this.datasetPath, this.methodId, this.options, image]);
-  }
-
-  /** "a → b" once the exact what-if fit is in, else a button that starts it. */
-  private whatIfValue(s: Session, image: string): Node {
-    const got = this.whatIf.get(this.whatIfKey(image));
-    if (got === "pending") return h("span", { class: "muted" }, this.t("trainWithoutRunning"));
-    if (got && got !== "error") {
-      const before = s.autoThreshold();
-      const after = s.autoThresholdOf(got);
-      return h("span", { class: after < before - 1e-9 ? "good" : "" }, `${fmt(before)} → ${fmt(after)}`);
-    }
-    return h(
-      "span",
-      {},
-      got === "error" ? h("span", { class: "error-text" }, `${this.t("trainWithoutFailed")} `) : "",
-      h("button", { class: "link", onclick: () => void this.runWhatIf(image) }, this.t("trainWithoutRun")),
-    );
-  }
-
-  /** Re-fit the current method without one more training image (the engine keeps the fit for a real exclusion). */
-  private async runWhatIf(image: string): Promise<void> {
-    const key = this.whatIfKey(image);
-    const opts = { ...this.options, exclude: toggled(this.exclusions, image) };
-    this.whatIf.set(key, "pending");
-    this.update();
-    try {
-      this.whatIf.set(key, await this.engine.fit(this.methodId, this.dataset.path, opts));
-    } catch (e) {
-      this.whatIf.set(key, "error");
-      console.error(e);
-    }
-    this.update();
   }
 
   private updateTest(s: Session) {
@@ -1195,7 +996,22 @@ export class App {
       ...metricRow(this.t("fpr"), withCi(this.t, pct(sum.fpr), sum.fprCi), "bad"),
       ...metricRow(this.t("meanIou"), fmt(sum.meanIou)),
       ...metricRow(this.t("pixelAuroc"), fmt(s.result.pixel_auroc ?? null)),
+      ...this.refineRow(s),
     );
+  }
+
+  /** Which pixel-level method a CNN method narrows its regions with (methods/refine.py). */
+  private refineRow(s: Session): HTMLElement[] {
+    const refine = s.result.fit.refine;
+    if (!refine) return [];
+    const name = (id: string) => (id === "none" ? this.t("refineAsFound") : this.methodName(id));
+    const scores = Object.entries(refine.scores)
+      .map(([id, v]) => `${name(id)} ${v.toFixed(2)}`)
+      .join(this.lang === "ja" ? "、" : ", ");
+    return [
+      h("dt", { title: this.t("refineHint", { scores }) }, this.t("refine")),
+      h("dd", {}, refine.method ? this.methodName(refine.method) : this.t("refineNone")),
+    ];
   }
 
   /**
