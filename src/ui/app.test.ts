@@ -597,6 +597,50 @@ describe("App around the analysis", () => {
     expect(error.textContent).toBe("エンジンのエラー: fit failed");
   });
 
+  it("says so when a dataset has no test images, and still checks the training images", async () => {
+    const empty: DatasetInfo = { ...DATASET, test: [] };
+    await startApp(undefined, (e) => {
+      e.listDatasets.mockResolvedValue([empty]);
+      e.analyzeAll.mockImplementation(async (method: string, _d: string, opts: AnalysisOptions) => ({
+        fit: fitFor(method, opts),
+        images: [],
+        aspect: 1,
+        pixel_auroc: null,
+      }));
+    });
+    expect(document.querySelector<HTMLElement>(".error")!.hidden).toBe(true);
+    expect(document.querySelector(".image-list")?.textContent).toBe("評価画像がありません。test/ フォルダに画像を入れてください。");
+    expect(metrics()["判定"]).toBeUndefined();
+
+    await click("ラベルの点検");
+    expect(document.querySelector<HTMLElement>(".error")!.hidden).toBe(true);
+    await click("学習画像の点検");
+    expect(rows().length).toBe(TRAIN.length);
+    await click("評価画像");
+    expect(document.querySelector<HTMLElement>(".error")!.hidden).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it("reads the dataset again and re-analyses it when asked to reload", async () => {
+    const engine = await startApp();
+    await click(`残り ${METHODS.length - 1} 手法を解析`);
+    expect(engine.analyzeAll).toHaveBeenCalledTimes(METHODS.length);
+    expect(document.querySelector(".side")?.textContent).toContain(`正常学習画像: ${TRAIN.length} 枚`);
+
+    // Two more training images were put into the folder.
+    engine.openFolder.mockResolvedValue([{ ...DATASET, train_count: TRAIN.length + 2 }]);
+    await click("再読み込み");
+    expect(engine.openFolder).toHaveBeenCalledWith(DATASET.path);
+    expect(engine.analyzeAll).toHaveBeenCalledTimes(METHODS.length + 1); // the shown method, afresh
+    expect(document.querySelector(".side")?.textContent).toContain(`正常学習画像: ${TRAIN.length + 2} 枚`);
+    expect(button(`残り ${METHODS.length - 1} 手法を解析`, false)).not.toBeNull(); // the other methods' results are gone
+
+    engine.openFolder.mockRejectedValue("Folder not found");
+    await click("再読み込み");
+    expect(document.querySelector(".notice")?.textContent).toContain("Folder not found");
+    expect(engine.analyzeAll).toHaveBeenCalledTimes(METHODS.length + 1);
+  });
+
   it("opens a folder, analyses it and takes it off the list again", async () => {
     const added: DatasetInfo = { ...DATASET, name: "追加", path: "/q/追加" };
     const engine = await startApp(async () => "/q", (e) => e.openFolder.mockResolvedValue([added]));

@@ -492,3 +492,32 @@ def test_exclusions_are_validated(dataset):
     assert _call(state, **base, exclude=[1])["ok"] is False
     every = _call(state, **base, exclude=["ok_00.png", "ok_01.png", "ok_02.png", "ok_03.png"])
     assert every["ok"] is False and "every" in every["error"]
+
+
+def test_an_unexpected_failure_is_answered_not_fatal(dataset, monkeypatch):
+    """Anything a command raises (PyTorch's RuntimeError, PIL's DecompressionBombError,
+    MemoryError, ...) comes back as ``ok: false``; the engine keeps serving."""
+    def boom(state, req):
+        raise RuntimeError("MPS backend out of memory")
+
+    monkeypatch.setitem(gs.COMMANDS, "fit", boom)
+    stdin = io.StringIO('{"id": 1, "cmd": "fit"}\n{"id": 2, "cmd": "ping"}\n')
+    stdout = io.StringIO()
+    gs.serve(stdin, stdout, gs.EngineState())
+    first, second = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    assert first == {"id": 1, "ok": False, "error": "RuntimeError: MPS backend out of memory"}
+    assert second["ok"] is True
+
+
+def test_a_too_large_image_is_an_error(dataset, monkeypatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)  # stands in for a > 179 megapixel image
+    res = _call(gs.EngineState(), cmd="fit", method="pixel_zscore", dataset=dataset)
+    assert res["ok"] is False and "DecompressionBombError" in res["error"]
+
+
+def test_a_request_that_is_not_an_object_is_an_error():
+    stdout = io.StringIO()
+    gs.serve(io.StringIO('[1, 2]\n{"id": 3, "cmd": "ping"}\n'), stdout, gs.EngineState())
+    first, second = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    assert first["id"] is None and first["ok"] is False and "object" in first["error"]
+    assert second["ok"] is True

@@ -199,7 +199,7 @@ export class App {
       const result = await this.store.analyze(this.methodId, this.dataset.path, this.options);
       if (token !== this.token) return;
       this.session = new Session(result, this.minArea, this.allowedFpr);
-      this.imageIdx = Math.min(this.imageIdx, result.images.length - 1);
+      this.imageIdx = Math.max(0, Math.min(this.imageIdx, result.images.length - 1));
       this.loading = null;
       this.renderDatasetInfo();
       this.syncSliders();
@@ -369,6 +369,27 @@ export class App {
       this.notices = [this.t("folderOpenFailed", { path: folder, error: String(e) })];
       this.renderShell();
     }
+  }
+
+  /**
+   * Read the current dataset's folder again and analyse it afresh: for after
+   * images were added to or removed from it while the app was open.
+   */
+  private async reloadDataset(): Promise<void> {
+    if (!this.dataset || this.loading !== null) return;
+    const path = this.dataset.path;
+    try {
+      await this.catalog.refresh(path);
+    } catch (e) {
+      this.notices = [this.t("folderOpenFailed", { path, error: String(e) })];
+      this.renderShell();
+      return;
+    }
+    this.notices = [];
+    this.store.forget(path);
+    this.training.reset();
+    if (this.search?.dataset === path) this.search = null;
+    this.selectDataset(path);
   }
 
   private removeDataset() {
@@ -594,6 +615,7 @@ export class App {
       "div",
       { class: "folder-buttons" },
       h("button", { class: "small", onclick: () => void this.openFolder() }, this.t("openFolder")),
+      current ? h("button", { class: "small", title: this.t("reloadHint"), onclick: () => void this.reloadDataset() }, this.t("reloadDataset")) : null,
       isAdded ? h("button", { class: "small", onclick: () => this.removeDataset() }, this.t("removeFolder")) : null,
     );
   }
@@ -911,10 +933,23 @@ export class App {
   private updateTest(s: Session) {
     this.listHeader(this.t("listLegend"), [], ["imageHeader", "verdictHeader", "outcomeHeader"]);
     const all = s.evaluateAll();
+    if (all.length === 0) {
+      this.refs.images.replaceChildren(h("li", { class: "muted" }, this.t("testNone")));
+      this.renderNoTestView();
+      return;
+    }
     this.refs.images.replaceChildren(
       ...all.map((e, i) => h("li", {}, testItem(this.t, e, i === this.imageIdx, () => ((this.imageIdx = i), this.update())))),
     );
     this.renderTestView(s, all[this.imageIdx]);
+  }
+
+  /** The centre and metrics of a dataset without test images: nothing to show. */
+  private renderNoTestView() {
+    this.refs.viewTitle.replaceChildren(this.t("viewPanel"));
+    for (const canvas of Object.values(this.refs.views)) canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    this.drawScores(-1);
+    this.refs.metrics.replaceChildren();
   }
 
   /** The three views and the metrics of test image `ev` (plus `extra` metric rows on top). */
@@ -962,8 +997,10 @@ export class App {
       );
     }
     if (votes.length === 0) {
-      this.refs.images.replaceChildren(analysed >= 2 ? h("li", { class: "muted" }, this.t("labelNone")) : this.needCompare(analysed));
-      this.renderTestView(s, all[this.imageIdx]);
+      const none = all.length === 0 ? "testNone" : "labelNone";
+      this.refs.images.replaceChildren(analysed >= 2 || all.length === 0 ? h("li", { class: "muted" }, this.t(none)) : this.needCompare(analysed));
+      if (all.length === 0) this.renderNoTestView();
+      else this.renderTestView(s, all[this.imageIdx]);
       return;
     }
     if (!votes.some((v) => v.index === this.labelSel)) this.labelSel = votes[0].index;

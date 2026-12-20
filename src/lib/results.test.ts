@@ -54,6 +54,23 @@ describe("ResultStore", () => {
     expect(store.get("a", "/d", { ...o(64), exclude: ["y.png"] })).toBeUndefined();
   });
 
+  it("forgets a dataset's analyses (its files changed), also one still running, and keeps the others", async () => {
+    const e = engine();
+    const store = new ResultStore(e);
+    await store.analyze("a", "/d", o(64));
+    await store.analyze("a", "/d2", o(64));
+    const running = store.analyze("b", "/d", o(64)); // asked before the files changed
+    store.forget("/d");
+    await running;
+    expect(store.get("a", "/d", o(64))).toBeUndefined();
+    expect(store.get("b", "/d", o(64))).toBeUndefined();
+    expect(store.get("a", "/d2", o(64))).toEqual(fake("a"));
+    await store.analyze("a", "/d", o(64));
+    await store.analyze("b", "/d", o(64));
+    expect(e.analyzeAll).toHaveBeenCalledTimes(5);
+    expect(store.get("b", "/d", o(64))).toEqual(fake("b"));
+  });
+
   it("shares a request that is still running", async () => {
     const e = engine();
     const store = new ResultStore(e);

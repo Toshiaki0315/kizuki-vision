@@ -68,6 +68,28 @@ describe("Session", () => {
     expect(unlabeled.judgement.label).toBe("NG");
   });
 
+  it("measures IoU on NG images only, as methods/compare.py does", () => {
+    // A blank mask on an OK image (some datasets ship one per image) must not count as a perfect 1.
+    const blank = Array(16).fill(0);
+    const masked: AnalysisResult = {
+      ...result,
+      images: [
+        result.images[0],
+        { ...result.images[1], gt_mask: blank },
+        { ...result.images[2], gt_mask: blank },
+        { ...result.images[0], image: "ng_1.png", anomaly_map: flat(0.1), gt_mask: blank },
+      ],
+    };
+    const s = new Session(masked, 2);
+    s.setThreshold(0.5);
+    const [ng, ok, unlabeled, nothing] = s.evaluateAll();
+    expect(ng.iou).toBeCloseTo(3 / 4);
+    expect(ok.iou).toBeNull();
+    expect(unlabeled.iou).toBeNull();
+    expect(nothing.iou).toBeNull(); // neither a mask pixel nor a detected one
+    expect(s.summary().meanIou).toBeCloseTo(3 / 4);
+  });
+
   it("narrows each region to the image's focus, for the views and the IoU", () => {
     const focus = new Uint8Array(16);
     [5, 6, 9].forEach((i) => (focus[i] = 1)); // exactly the ground truth

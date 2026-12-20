@@ -97,6 +97,14 @@ export class TrainingCheck {
     this.selected = null;
   }
 
+  /** The dataset's files changed: forget its training images and what-if fits. */
+  reset(): void {
+    this.selected = null;
+    this.images = null;
+    this.failed = null;
+    this.whatIf.clear();
+  }
+
   private get key(): string {
     const { datasetPath, options } = this.host.current();
     return `${datasetPath}|${options.size}|${options.preprocess}`;

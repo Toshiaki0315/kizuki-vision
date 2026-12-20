@@ -107,4 +107,20 @@ describe("DatasetCatalog", () => {
     expect(cat.entries).toHaveLength(1);
     expect(readSavedFolders(storage)).toEqual([]);
   });
+
+  it("reads a dataset again after its folder changed, keeping its place and source", async () => {
+    const e = engine();
+    const c = new DatasetCatalog(e, memory());
+    await c.load("/repo/samples");
+    const more: DatasetInfo = { ...ds("/repo/samples/S1"), train_count: 9 };
+    e.openFolder.mockResolvedValueOnce([more]);
+    expect(await c.refresh("/repo/samples/S1")).toEqual(more);
+    expect(e.openFolder).toHaveBeenLastCalledWith("/repo/samples/S1");
+    expect(c.entries).toEqual([{ info: more, source: "samples", folder: null }]);
+    // No longer a dataset (train/ was removed, say): the entry stays as it was.
+    e.openFolder.mockResolvedValueOnce([]);
+    await expect(c.refresh("/repo/samples/S1")).rejects.toThrow();
+    expect(c.entries[0].info).toEqual(more);
+    await expect(c.refresh("/unknown")).rejects.toThrow();
+  });
 });

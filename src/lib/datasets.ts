@@ -69,6 +69,20 @@ export class DatasetCatalog {
     writeSavedFolders(this.storage, readSavedFolders(this.storage).filter((p) => p !== folder));
   }
 
+  /**
+   * Ask the engine about the dataset at `datasetPath` again (images were added
+   * or removed) and keep the answer in its entry. Rejects, changing nothing,
+   * when it is not listed or no longer a dataset.
+   */
+  async refresh(datasetPath: string): Promise<DatasetInfo> {
+    const entry = this.entries.find((e) => e.info.path === datasetPath);
+    if (!entry) throw new Error(`Not a listed dataset: ${datasetPath}`);
+    const info = (await this.engine.openFolder(datasetPath)).find((d) => d.path === datasetPath);
+    if (!info) throw new Error(`No longer a dataset: ${datasetPath}`);
+    entry.info = info;
+    return info;
+  }
+
   private add(folder: string, found: DatasetInfo[]): DatasetEntry[] {
     const known = new Set(this.entries.map((e) => e.info.path));
     const fresh = found

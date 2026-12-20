@@ -28,16 +28,31 @@ export class ResultStore {
     if (hit) return Promise.resolve(hit);
     let p = this.pending.get(key);
     if (!p) {
-      p = this.engine.analyzeAll(method, dataset, { ...opts }).then(
-        (r) => (this.pending.delete(key), this.done.set(key, r), r),
+      // `forget` takes a running request out of `pending`: its result is then not kept.
+      const current = (): boolean => this.pending.get(key) === request;
+      const request: Promise<AnalysisResult> = this.engine.analyzeAll(method, dataset, { ...opts }).then(
+        (r) => {
+          if (current()) (this.pending.delete(key), this.done.set(key, r));
+          return r;
+        },
         (e) => {
-          this.pending.delete(key);
+          if (current()) this.pending.delete(key);
           throw e;
         },
       );
-      this.pending.set(key, p);
+      this.pending.set(key, (p = request));
     }
     return p;
+  }
+
+  /**
+   * Drop every analysis of `dataset`: its files changed, so the engine has to
+   * look again. One still running is not kept when it arrives.
+   */
+  forget(dataset: string): void {
+    const prefix = `${dataset}\u0000`;
+    for (const key of [...this.done.keys()]) if (key.startsWith(prefix)) this.done.delete(key);
+    for (const key of [...this.pending.keys()]) if (key.startsWith(prefix)) this.pending.delete(key);
   }
 
   /**

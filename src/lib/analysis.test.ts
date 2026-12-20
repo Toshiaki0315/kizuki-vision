@@ -189,9 +189,9 @@ describe("iou", () => {
     expect(iou(a, a)).toBe(1);
   });
 
-  it("is 1 when both are empty and 0 when only one is", () => {
+  it("has no value when both are empty (as methods/compare.py) and is 0 when only one is", () => {
     const empty = new Uint8Array(4);
-    expect(iou(empty, empty)).toBe(1);
+    expect(iou(empty, empty)).toBeNull();
     expect(iou(empty, Uint8Array.from([1, 0, 0, 0]))).toBe(0);
   });
 

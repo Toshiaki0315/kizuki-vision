@@ -153,7 +153,9 @@ export class Session {
     const image = this.result.images[index];
     const map = this.maps[index];
     const judgement = judge(map, this.threshold, this.minArea, image.focus_mask ?? null);
-    return { image, map, judgement, iou: image.gt_mask ? iou(judgement.mask, image.gt_mask) : null };
+    // NG images only, like methods/compare.py: a blank mask on an OK image is not a perfect match.
+    const measured = image.expected === "NG" && image.gt_mask ? iou(judgement.mask, image.gt_mask) : null;
+    return { image, map, judgement, iou: measured };
   }
 
   evaluateAll(): ImageEvaluation[] {

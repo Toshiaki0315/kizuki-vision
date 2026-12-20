@@ -368,7 +368,11 @@ COMMANDS = {
 }
 
 
-def handle(req: Dict[str, Any], state: EngineState) -> Dict[str, Any]:
+def handle(req: Any, state: EngineState) -> Dict[str, Any]:
+    """Answer one request. Whatever a command raises becomes ``ok: false``: the
+    process, and the fitted detectors it caches, outlive a failed request."""
+    if not isinstance(req, dict):
+        return {"id": None, "ok": False, "error": "A request must be a JSON object"}
     rid = req.get("id")
     cmd = req.get("cmd")
     if cmd not in COMMANDS:
@@ -377,6 +381,8 @@ def handle(req: Dict[str, Any], state: EngineState) -> Dict[str, Any]:
         return {"id": rid, "ok": True, "result": COMMANDS[cmd](state, req)}
     except (RequestError, ValueError, OSError) as exc:
         return {"id": rid, "ok": False, "error": str(exc)}
+    except Exception as exc:  # e.g. PyTorch's RuntimeError, PIL's DecompressionBombError, MemoryError
+        return {"id": rid, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def serve(stdin: TextIO, stdout: TextIO, state: Optional[EngineState] = None) -> None:

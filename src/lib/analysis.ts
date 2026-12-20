@@ -335,8 +335,8 @@ function narrow(map: ScoreMap, labels: Int32Array, count: number, mask: Uint8Arr
     .sort((a, b) => b.area - a.area || a.y - b.y || a.x - b.x);
 }
 
-/** Intersection over union of two binary masks; 1 when both are empty. */
-export function iou(a: ArrayLike<number>, b: ArrayLike<number>): number {
+/** Intersection over union of two binary masks; null when both are empty (as `iou` in methods/compare.py). */
+export function iou(a: ArrayLike<number>, b: ArrayLike<number>): number | null {
   if (a.length !== b.length) throw new Error(`mask sizes differ: ${a.length} vs ${b.length}`);
   let inter = 0;
   let union = 0;
@@ -346,5 +346,5 @@ export function iou(a: ArrayLike<number>, b: ArrayLike<number>): number {
     if (x && y) inter++;
     if (x || y) union++;
   }
-  return union === 0 ? 1 : inter / union;
+  return union === 0 ? null : inter / union;
 }
