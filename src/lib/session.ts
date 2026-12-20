@@ -22,7 +22,11 @@ export class Session {
   constructor(result: AnalysisResult, minArea: number) {
     this.result = result;
     const { width, height } = result.fit;
-    const toMap = (data: number[]): ScoreMap => ({ width, height, data: Float32Array.from(data) });
+    const toMap = (data: ArrayLike<number>): ScoreMap => ({
+      width,
+      height,
+      data: data instanceof Float32Array ? data : Float32Array.from(data),
+    });
     this.normals = result.fit.calibration_maps.map(toMap);
     this.maps = result.images.map((im) => toMap(im.anomaly_map));
     this.minArea = clampArea(minArea);

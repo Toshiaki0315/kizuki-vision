@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createEngine } from "./engine";
+import { createEngine, decodeMap, decodeMask } from "./engine";
 
 describe("engine client", () => {
   it("sends commands through engine_request", async () => {
@@ -10,7 +10,11 @@ describe("engine client", () => {
   });
 
   it("passes dataset and method arguments", async () => {
-    const invoke = vi.fn().mockResolvedValue({});
+    const invoke = vi.fn().mockResolvedValue({
+      fit: { calibration_maps: [] },
+      images: [],
+      encoding: { map: "u16le-base64", mask: "u8-base64" },
+    });
     const engine = createEngine(invoke);
     await engine.listDatasets("/root/samples");
     await engine.analyzeAll("padim_lite", "/root/samples/PCB-Trace", 64);
@@ -37,5 +41,43 @@ describe("openFolder", () => {
     const invoke = vi.fn().mockResolvedValue([]);
     await createEngine(invoke).openFolder("/data/Screws");
     expect(invoke).toHaveBeenCalledWith("engine_request", { payload: { cmd: "open_folder", path: "/data/Screws" } });
+  });
+});
+
+describe("binary maps", () => {
+  const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
+
+  it("decodes little-endian uint16 maps to 0..1 floats", () => {
+    // 0, 65535, 32768 as little-endian uint16
+    const m = decodeMap(b64([0, 0, 255, 255, 0, 128]));
+    expect(m).toBeInstanceOf(Float32Array);
+    expect(Array.from(m)).toEqual([0, 1, expect.closeTo(32768 / 65535, 6)]);
+  });
+
+  it("decodes uint8 masks", () => {
+    expect(Array.from(decodeMask(b64([0, 1, 1, 0])))).toEqual([0, 1, 1, 0]);
+  });
+
+  it("analyzeAll decodes maps, calibration maps and masks", async () => {
+    const wire = {
+      fit: { method: "m", width: 2, height: 1, calibration_maps: [b64([0, 0, 255, 255])] },
+      images: [
+        { image: "ng.png", anomaly_map: b64([255, 255, 0, 0]), gt_mask: b64([1, 0]) },
+        { image: "ok.png", anomaly_map: b64([0, 0, 0, 0]), gt_mask: null },
+      ],
+      aspect: 2,
+      encoding: { map: "u16le-base64", mask: "u8-base64" },
+    };
+    const r = await createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", 64);
+    expect(Array.from(r.fit.calibration_maps[0])).toEqual([0, 1]);
+    expect(Array.from(r.images[0].anomaly_map)).toEqual([1, 0]);
+    expect(Array.from(r.images[0].gt_mask!)).toEqual([1, 0]);
+    expect(r.images[1].gt_mask).toBeNull();
+    expect(r.aspect).toBe(2);
+  });
+
+  it("rejects an unknown encoding", async () => {
+    const wire = { fit: { calibration_maps: [] }, images: [], encoding: { map: "f64", mask: "u8-base64" } };
+    await expect(createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", 64)).rejects.toThrow(/encoding/);
   });
 });

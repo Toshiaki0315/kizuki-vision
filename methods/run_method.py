@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Tuple, Union
 
 import numpy as np
 from PIL import Image
@@ -15,12 +15,20 @@ from methods.registry import discover_methods, list_method_metadata
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp"}
 
 
-def load_image(path: str, size: int = 64) -> np.ndarray:
-    img = Image.open(path).convert("RGB").resize((size, size))
+Size = Union[int, Tuple[int, int]]
+
+
+def resize_to(size: Size) -> Tuple[int, int]:
+    """PIL ``(width, height)`` for a square ``size`` or an explicit ``(width, height)``."""
+    return (size, size) if isinstance(size, int) else (int(size[0]), int(size[1]))
+
+
+def load_image(path: str, size: Size = 64) -> np.ndarray:
+    img = Image.open(path).convert("RGB").resize(resize_to(size))
     return np.asarray(img, dtype=float) / 255.0
 
 
-def load_folder(folder: str, size: int = 64) -> List[Tuple[str, np.ndarray]]:
+def load_folder(folder: str, size: Size = 64) -> List[Tuple[str, np.ndarray]]:
     """Load every image in ``folder`` (sorted by file name) as ``(name, image)`` pairs."""
     root = Path(folder)
     if not root.is_dir():

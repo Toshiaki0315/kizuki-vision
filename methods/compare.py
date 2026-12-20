@@ -23,7 +23,7 @@ import numpy as np
 
 from methods.base import CALIBRATION_STRATEGIES, defect_mask
 from methods.registry import discover_methods
-from methods.run_method import IMAGE_EXTS, load_folder
+from methods.run_method import IMAGE_EXTS, Size, load_folder, resize_to
 
 _LABEL_RE = re.compile(r"^(ok|ng)(?=[_\-.\s\d]|$)", re.IGNORECASE)
 
@@ -51,7 +51,7 @@ def iou(pred: np.ndarray, gt: np.ndarray) -> Optional[float]:
     return round(float(np.logical_and(pred, gt).sum() / union), 4)
 
 
-def load_masks(folder: str, size: int = 64) -> Dict[str, np.ndarray]:
+def load_masks(folder: str, size: Size = 64) -> Dict[str, np.ndarray]:
     """Load ground-truth masks (white = defect) keyed by file name, resized with nearest neighbour."""
     from PIL import Image
     root = Path(folder)
@@ -59,7 +59,7 @@ def load_masks(folder: str, size: int = 64) -> Dict[str, np.ndarray]:
         return {}
     masks = {}
     for path in sorted(p for p in root.iterdir() if p.suffix.lower() in IMAGE_EXTS):
-        arr = np.asarray(Image.open(path).convert("L").resize((size, size), Image.NEAREST))
+        arr = np.asarray(Image.open(path).convert("L").resize(resize_to(size), Image.NEAREST))
         masks[path.name] = arr > 127
     return masks
 

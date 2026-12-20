@@ -25,6 +25,15 @@ def dataset(image_dirs):
     return root
 
 
+def _map(encoded):
+    """Decode a transported anomaly map (base64 little-endian uint16, 0..65535 -> 0..1)."""
+    return np.frombuffer(base64.b64decode(encoded), dtype="<u2") / 65535.0
+
+
+def _mask(encoded):
+    return np.frombuffer(base64.b64decode(encoded), dtype=np.uint8)
+
+
 def _call(state, **req):
     return gs.handle({"id": 1, **req}, state)
 
@@ -79,7 +88,7 @@ def test_fit_returns_calibration_maps_and_caches(dataset):
     res = _call(state, cmd="fit", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
     assert (res["width"], res["height"]) == (32, 32)
     assert res["calibration"]["strategy"] == "loo"
-    assert len(res["calibration_maps"]) == 4 and len(res["calibration_maps"][0]) == 32 * 32
+    assert len(res["calibration_maps"]) == 4 and _map(res["calibration_maps"][0]).size == 32 * 32
     assert 0.05 <= res["auto_threshold"] <= 0.99
     assert res["cached"] is False
     again = _call(state, cmd="fit", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
@@ -100,12 +109,14 @@ def test_analyze_all_returns_maps_images_and_ground_truth(dataset):
     assert [r["image"] for r in res["images"]] == ["ng_00.png", "ok_00.png", "unlabeled.png"]
     ng = res["images"][0]
     assert ng["expected"] == "NG"
-    assert len(ng["anomaly_map"]) == 32 * 32
-    assert all(0.0 <= v <= 1.0 for v in ng["anomaly_map"])
-    assert max(ng["anomaly_map"]) > 0.9
+    amap = _map(ng["anomaly_map"])
+    assert amap.size == 32 * 32
+    assert amap.min() >= 0.0 and amap.max() <= 1.0
+    assert amap.max() > 0.9
     png = Image.open(io.BytesIO(base64.b64decode(ng["input_png"])))
     assert png.size == (32, 32) and png.mode == "RGB"
-    assert len(ng["gt_mask"]) == 32 * 32 and sum(ng["gt_mask"]) == 16 * 16
+    gt = _mask(ng["gt_mask"])
+    assert gt.size == 32 * 32 and gt.sum() == 16 * 16
     assert res["images"][1]["gt_mask"] is None
     assert ng["inference_ms"] >= 0
     assert res["fit"]["auto_threshold"] == pytest.approx(
@@ -113,10 +124,14 @@ def test_analyze_all_returns_maps_images_and_ground_truth(dataset):
     )
 
 
-def test_map_values_are_rounded_for_transport(dataset):
-    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)
-    values = res["result"]["images"][0]["anomaly_map"]
-    assert all(round(v, 4) == v for v in values)
+def test_maps_are_sent_as_compact_uint16(dataset):
+    state = gs.EngineState()
+    res = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    assert res["encoding"] == {"map": "u16le-base64", "mask": "u8-base64"}
+    det = next(iter(state.detectors.values()))
+    img = np.asarray(Image.open(dataset / "test" / "ng_00.png").convert("RGB").resize((32, 32)), dtype=float) / 255
+    expected = det.anomaly_map(img).ravel()
+    np.testing.assert_allclose(_map(res["images"][0]["anomaly_map"]), expected, atol=1 / 65535)
 
 
 def test_serve_processes_json_lines():
@@ -163,7 +178,7 @@ def test_analyze_keeps_dataset_aspect_ratio_option(dataset):
     """Datasets of any image size are resized to the requested square size."""
     res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=16)["result"]
     assert (res["fit"]["width"], res["fit"]["height"]) == (16, 16)
-    assert len(res["images"][0]["anomaly_map"]) == 256
+    assert _map(res["images"][0]["anomaly_map"]).size == 256
 
 
 def test_analyze_reports_source_aspect_ratio(tmp_path):
@@ -175,9 +190,46 @@ def test_analyze_reports_source_aspect_ratio(tmp_path):
             Image.fromarray(rng.integers(0, 255, (24, 32, 3), dtype=np.uint8)).save(root / sub / n)
     res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(root), size=16)["result"]
     assert res["aspect"] == pytest.approx(32 / 24)
-    assert len(res["images"][0]["anomaly_map"]) == 16 * 16
+    # The long side gets `size` pixels and the aspect ratio is kept: 16 x 12.
+    assert (res["fit"]["width"], res["fit"]["height"]) == (16, 12)
+    assert _map(res["images"][0]["anomaly_map"]).size == 16 * 12
+    assert all(_map(m).size == 16 * 12 for m in res["fit"]["calibration_maps"])
+    png = Image.open(io.BytesIO(base64.b64decode(res["images"][0]["input_png"])))
+    assert png.size == (16, 12)
 
 
 def test_square_dataset_has_aspect_one(dataset):
     res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
     assert res["aspect"] == 1.0
+
+
+@pytest.mark.parametrize("aspect,size,shape", [
+    (1.0, 64, (64, 64)),
+    (320 / 240, 128, (128, 96)),
+    (240 / 320, 128, (96, 128)),
+    (10.0, 64, (64, 8)),  # the short side never goes below 8 px
+])
+def test_analysis_shape_keeps_aspect_with_long_side_size(aspect, size, shape):
+    assert gs.analysis_shape(aspect, size) == shape
+
+
+@pytest.mark.parametrize("size", [4, 1024, "big"])
+def test_unsupported_size_is_rejected(dataset, size):
+    res = _call(gs.EngineState(), cmd="fit", method="pixel_zscore", dataset=str(dataset), size=size)
+    assert res["ok"] is False and "size" in res["error"].lower()
+
+
+def test_wide_ground_truth_masks_follow_the_analysis_shape(tmp_path):
+    rng = np.random.default_rng(1)
+    root = tmp_path / "wide"
+    for sub, names in (("train", ["ok_0.png", "ok_1.png", "ok_2.png"]), ("test", ["ng_0.png"])):
+        (root / sub).mkdir(parents=True)
+        for n in names:
+            Image.fromarray(rng.integers(100, 120, (24, 32, 3), dtype=np.uint8)).save(root / sub / n)
+    (root / "ground_truth").mkdir()
+    gt = np.zeros((24, 32), np.uint8)
+    gt[:, :16] = 255
+    Image.fromarray(gt).save(root / "ground_truth" / "ng_0.png")
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(root), size=16)["result"]
+    mask = _mask(res["images"][0]["gt_mask"]).reshape(12, 16)
+    assert mask[:, :8].all() and not mask[:, 8:].any()

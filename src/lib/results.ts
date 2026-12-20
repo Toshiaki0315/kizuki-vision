@@ -11,26 +11,23 @@ export class ResultStore {
   private readonly done = new Map<string, AnalysisResult>();
   private readonly pending = new Map<string, Promise<AnalysisResult>>();
 
-  constructor(
-    private readonly engine: Pick<Engine, "analyzeAll">,
-    private readonly size: number,
-  ) {}
+  constructor(private readonly engine: Pick<Engine, "analyzeAll">) {}
 
-  private key(method: string, dataset: string) {
-    return `${dataset}\u0000${method}`;
+  private key(method: string, dataset: string, size: number) {
+    return `${dataset}\u0000${method}\u0000${size}`;
   }
 
-  get(method: string, dataset: string): AnalysisResult | undefined {
-    return this.done.get(this.key(method, dataset));
+  get(method: string, dataset: string, size: number): AnalysisResult | undefined {
+    return this.done.get(this.key(method, dataset, size));
   }
 
-  analyze(method: string, dataset: string): Promise<AnalysisResult> {
-    const key = this.key(method, dataset);
+  analyze(method: string, dataset: string, size: number): Promise<AnalysisResult> {
+    const key = this.key(method, dataset, size);
     const hit = this.done.get(key);
     if (hit) return Promise.resolve(hit);
     let p = this.pending.get(key);
     if (!p) {
-      p = this.engine.analyzeAll(method, dataset, this.size).then(
+      p = this.engine.analyzeAll(method, dataset, size).then(
         (r) => (this.pending.delete(key), this.done.set(key, r), r),
         (e) => {
           this.pending.delete(key);
@@ -50,6 +47,7 @@ export class ResultStore {
   async analyzeMany(
     methods: string[],
     dataset: string,
+    size: number,
     onProgress: (done: number, total: number, method: string) => void = () => {},
     isCancelled: () => boolean = () => false,
   ): Promise<BatchOutcome> {
@@ -58,7 +56,7 @@ export class ResultStore {
       if (isCancelled()) return { ...out, cancelled: true };
       onProgress(i, methods.length, method);
       try {
-        out.results.push(await this.analyze(method, dataset));
+        out.results.push(await this.analyze(method, dataset, size));
       } catch (e) {
         out.errors.push({ method, error: String(e) });
       }

@@ -3,14 +3,13 @@ import { compareRow, sortRows, type CompareRow, type SortDir, type SortKey } fro
 import { DatasetCatalog } from "../lib/datasets";
 import type { DatasetInfo, Engine, MethodInfo } from "../lib/engine";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
+import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution } from "../lib/resolution";
 import { ResultStore } from "../lib/results";
 import { Session } from "../lib/session";
 import { fmt, h, pct } from "./dom";
 import { decodePng, drawDetected, drawHeatmap, drawInput, VIEW_SIZE } from "./draw";
 
-const SIZE = 64;
 const DEFAULT_MIN_AREA = 20;
-const MAX_MIN_AREA = 200;
 const PREFERRED_METHOD = "padim_lite";
 const PREFERRED_DATASET = "PCB-Trace";
 
@@ -45,6 +44,8 @@ export class App {
   private imageIdx = 0;
   private session: Session | null = null;
   private minArea = DEFAULT_MIN_AREA;
+  /** Long side of the analysis image in pixels. */
+  private size = readResolution(localStorage);
   private showGt = true;
   private loading: string | null = null;
   private error: string | null = null;
@@ -64,7 +65,8 @@ export class App {
     private readonly pickFolder: () => Promise<string | null> = async () => null,
   ) {
     this.lang = localStorage.getItem("kizuki.lang") === "en" ? "en" : "ja";
-    this.store = new ResultStore(engine, SIZE);
+    this.store = new ResultStore(engine);
+    this.minArea = scaleMinArea(DEFAULT_MIN_AREA, RESOLUTIONS[0], this.size);
     this.catalog = new DatasetCatalog(engine, localStorage);
   }
 
@@ -100,12 +102,13 @@ export class App {
     this.error = null;
     this.refreshStatus();
     try {
-      const result = await this.store.analyze(this.methodId, this.dataset.path);
+      const result = await this.store.analyze(this.methodId, this.dataset.path, this.size);
       if (token !== this.token) return;
       this.session = new Session(result, this.minArea);
       this.imageIdx = Math.min(this.imageIdx, result.images.length - 1);
       this.loading = null;
       this.compareCache = null;
+      this.renderDatasetInfo();
       this.syncSliders();
       this.update();
     } catch (e) {
@@ -123,12 +126,14 @@ export class App {
     if (!this.dataset) return;
     const token = ++this.compareToken;
     const dataset = this.dataset.path;
-    const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset));
+    const size = this.size;
+    const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset, size));
     const name = (id: string) => localize(this.methods.find((m) => m.id === id)!.name, this.lang);
     this.compareErrors = [];
     const out = await this.store.analyzeMany(
       missing,
       dataset,
+      size,
       (done, total, method) => {
         if (token !== this.compareToken) return;
         this.compareProgress = method ? this.t("compareProgress", { done, total, method: name(method) }) : null;
@@ -151,10 +156,10 @@ export class App {
   }
 
   private compareRows(): CompareRow[] {
-    const key = `${this.dataset.path}|${this.minArea}`;
+    const key = `${this.dataset.path}|${this.size}|${this.minArea}`;
     if (this.compareCache?.key !== key) {
       const rows = this.methods.flatMap((m) => {
-        const r = this.store.get(m.id, this.dataset.path);
+        const r = this.store.get(m.id, this.dataset.path, this.size);
         return r ? [compareRow(r, this.minArea)] : [];
       });
       this.compareCache = { key, rows };
@@ -211,7 +216,7 @@ export class App {
     const canvas = () => h("canvas", { width: VIEW_SIZE, height: VIEW_SIZE, class: "view-canvas" });
     const views = { input: canvas(), heatmap: canvas(), detected: canvas() };
     const threshold = h("input", { type: "range", min: 0, max: 1, step: 0.005, value: 0.5 });
-    const minArea = h("input", { type: "range", min: 1, max: MAX_MIN_AREA, step: 1, value: this.minArea });
+    const minArea = h("input", { type: "range", min: 1, max: maxMinArea(this.size), step: 1, value: this.minArea });
     threshold.addEventListener("input", () => {
       this.session?.setThreshold(Number(threshold.value));
       this.syncSliders();
@@ -289,6 +294,7 @@ export class App {
           h("h2", {}, this.t("datasetPanel")),
           h("label", { class: "field" }, h("span", {}, this.t("dataset")), datasetSelect),
           folderButtons,
+          this.resolutionField(),
           ...this.notices.map((n) => h("div", { class: "notice" }, n)),
           this.refs.datasetInfo,
           h("h3", {}, this.t("method")),
@@ -344,11 +350,34 @@ export class App {
 
   private renderDatasetInfo() {
     const d = this.dataset;
+    const fit = this.session?.result.fit;
     this.refs.datasetInfo.replaceChildren(
       ...(d
-        ? [h("div", {}, this.t("trainCount", { n: d.train_count })), h("div", {}, this.t("testCount", { n: d.test.length }))]
+        ? [
+            h("div", {}, this.t("trainCount", { n: d.train_count })),
+            h("div", {}, this.t("testCount", { n: d.test.length })),
+            ...(fit ? [h("div", {}, this.t("analysisSize", { w: fit.width, h: fit.height }))] : []),
+          ]
         : [h("div", { class: "notice" }, this.t("noDatasetsHint"))]),
     );
+  }
+
+  private resolutionField(): HTMLElement {
+    const select = h("select", { "aria-label": this.t("resolution"), disabled: this.datasets.length === 0 });
+    for (const size of RESOLUTIONS) select.append(h("option", { value: size, selected: size === this.size }, `${size} px`));
+    select.addEventListener("change", () => this.setResolution(Number(select.value)));
+    return h("label", { class: "field", title: this.t("resolutionHint") }, h("span", {}, this.t("resolution")), select);
+  }
+
+  private setResolution(size: number) {
+    if (size === this.size) return;
+    this.minArea = scaleMinArea(this.minArea, this.size, size);
+    this.size = size;
+    writeResolution(localStorage, size);
+    this.session = null;
+    this.cancelCompare();
+    this.renderShell();
+    void this.analyze();
   }
 
   private renderMethods() {

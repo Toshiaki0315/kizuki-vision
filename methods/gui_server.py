@@ -9,6 +9,10 @@ request per line on stdin; each answer is one JSON line on stdout::
 Fitted detectors are cached per (method, dataset, size, calibration), so moving
 the GUI's sliders never re-trains anything: the GUI receives the raw anomaly
 maps plus the held-out calibration maps and thresholds them itself.
+
+``size`` is the long side of the analysis image in pixels; the dataset's aspect
+ratio is kept (a 320x240 dataset analyzed at 128 becomes 128x96). Maps travel
+as base64 little-endian uint16 (0..65535 = score 0..1), masks as base64 uint8.
 """
 from __future__ import annotations
 
@@ -30,7 +34,8 @@ from methods.registry import discover_methods, list_method_metadata
 from methods.run_method import IMAGE_EXTS, load_folder
 
 DEFAULT_SIZE = 64
-DECIMALS = 4
+MIN_SIZE, MAX_SIZE = 8, 512
+ENCODING = {"map": "u16le-base64", "mask": "u8-base64"}
 
 
 @dataclass
@@ -45,8 +50,20 @@ class RequestError(ValueError):
 
 # --- encoding helpers --------------------------------------------------------
 
-def _map_to_list(amap: np.ndarray) -> List[float]:
-    return np.round(np.asarray(amap, dtype=float), DECIMALS).ravel().tolist()
+def _map_b64(amap: np.ndarray) -> str:
+    q = np.round(np.clip(np.nan_to_num(np.asarray(amap, dtype=float)), 0.0, 1.0) * 65535).astype("<u2")
+    return base64.b64encode(q.tobytes()).decode("ascii")
+
+
+def _mask_b64(mask: np.ndarray) -> str:
+    return base64.b64encode(np.asarray(mask, dtype=np.uint8).tobytes()).decode("ascii")
+
+
+def analysis_shape(aspect: float, size: int) -> Tuple[int, int]:
+    """``(width, height)`` with ``size`` pixels on the long side and the given width / height ratio."""
+    if aspect >= 1:
+        return size, max(MIN_SIZE, round(size / aspect))
+    return max(MIN_SIZE, round(size * aspect)), size
 
 
 def _png_base64(image: np.ndarray) -> str:
@@ -106,7 +123,12 @@ def _params(req: Dict[str, Any]) -> Tuple[str, Path, int, str]:
     method = req.get("method")
     if method not in discover_methods():
         raise RequestError(f"Unknown method: {method}")
-    size = int(req.get("size", DEFAULT_SIZE))
+    try:
+        size = int(req.get("size", DEFAULT_SIZE))
+    except (TypeError, ValueError):
+        raise RequestError(f"Unsupported size: {req.get('size')!r}") from None
+    if not MIN_SIZE <= size <= MAX_SIZE:
+        raise RequestError(f"Unsupported size: {size} (choose {MIN_SIZE}..{MAX_SIZE})")
     calibration = req.get("calibration", "loo")
     if calibration not in CALIBRATION_STRATEGIES:
         raise RequestError(f"Unknown calibration strategy: {calibration}")
@@ -117,8 +139,9 @@ def _fit(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     method, root, size, calibration = _params(req)
     key = (method, str(root.resolve()), size, calibration)
     cached = key in state.detectors
+    width, height = _shape(root, size)
     if not cached:
-        train = load_folder(str(root / "train"), size)
+        train = load_folder(str(root / "train"), (width, height))
         if not train:
             raise RequestError(f"No training images in: {root / 'train'}")
         t0 = time.perf_counter()
@@ -128,32 +151,38 @@ def _fit(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     det = state.detectors[key]
     return {
         "method": method,
-        "width": size,
-        "height": size,
+        "width": width,
+        "height": height,
         "auto_threshold": det.auto_threshold_,
         "calibration": det.calibration_,
-        "calibration_maps": [_map_to_list(m) for m in det.calibration_maps_],
+        "calibration_maps": [_map_b64(m) for m in det.calibration_maps_],
         "fit_ms": state.fit_ms[key],
         "cached": cached,
     }
 
 
-def _source_aspect(folder: Path) -> float:
-    """Width / height of the first image, so the GUI can undo the square resize when drawing."""
-    names = _image_names(folder)
-    if not names:
-        return 1.0
-    with Image.open(folder / names[0]) as im:
-        return round(im.width / im.height, 6)
+def _source_aspect(root: Path) -> float:
+    """Width / height of the dataset's first test (else training) image."""
+    for folder in (root / "test", root / "train"):
+        names = _image_names(folder)
+        if names:
+            with Image.open(folder / names[0]) as im:
+                return round(im.width / im.height, 6)
+    return 1.0
+
+
+def _shape(root: Path, size: int) -> Tuple[int, int]:
+    return analysis_shape(_source_aspect(root), size)
 
 
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit = _fit(state, req)
     method, root, size, calibration = _params(req)
     det = state.detectors[(method, str(root.resolve()), size, calibration)]
-    masks = load_masks(str(root / "ground_truth"), size)
+    shape = (fit["width"], fit["height"])
+    masks = load_masks(str(root / "ground_truth"), shape)
     images = []
-    for name, img in load_folder(str(root / "test"), size):
+    for name, img in load_folder(str(root / "test"), shape):
         t0 = time.perf_counter()
         amap = det.anomaly_map(img)
         infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -162,11 +191,11 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
             "image": name,
             "expected": expected_label(name),
             "input_png": _png_base64(img),
-            "anomaly_map": _map_to_list(amap),
-            "gt_mask": None if gt is None else gt.astype(int).ravel().tolist(),
+            "anomaly_map": _map_b64(amap),
+            "gt_mask": None if gt is None else _mask_b64(gt),
             "inference_ms": infer_ms,
         })
-    return {"fit": fit, "images": images, "aspect": _source_aspect(root / "test")}
+    return {"fit": fit, "images": images, "aspect": _source_aspect(root), "encoding": ENCODING}
 
 
 COMMANDS = {

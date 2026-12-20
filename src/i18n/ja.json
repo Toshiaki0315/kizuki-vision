@@ -62,5 +62,8 @@
   "groupAdded": "追加したフォルダ",
   "folderOpenFailed": "フォルダを開けませんでした: {path} ({error})",
   "noDatasetsHint": "データセットがありません。「フォルダを開く…」で train/ と test/ を含むフォルダ (またはそれを並べたフォルダ) を選んでください。",
+  "resolution": "解析解像度 (長辺)",
+  "resolutionHint": "大きいほど小さな欠陥を捉えやすくなりますが、学習・推論と表示に時間がかかります。最小欠陥面積は同じ実寸になるよう自動で換算します",
+  "analysisSize": "解析サイズ: {w}×{h} px",
   "na": "—"
 }

@@ -245,3 +245,12 @@ def test_compare_calibrates_with_its_min_area():
     train, tests = _items()
     m = compare.compare_methods(train, tests, method_ids=["pixel_zscore"], min_area=5)["methods"][0]
     assert m["calibration"]["min_area"] == 5
+
+
+def test_load_masks_accepts_width_height(tmp_path):
+    from PIL import Image
+    arr = np.zeros((24, 32), np.uint8)
+    arr[:, 16:] = 255
+    Image.fromarray(arr).save(tmp_path / "ng_a.png")
+    m = compare.load_masks(str(tmp_path), size=(16, 12))["ng_a.png"]
+    assert m.shape == (12, 16) and m[:, 8:].all() and not m[:, :8].any()

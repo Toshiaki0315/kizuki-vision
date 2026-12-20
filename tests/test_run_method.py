@@ -76,3 +76,10 @@ def test_run_reports_calibration(monkeypatch, capsys, image_dirs):
         )
         assert code == 0
         assert json.loads(out)["calibration"]["strategy"] == strategy
+
+
+def test_load_image_accepts_width_height(image_dirs):
+    train_dir, _ = image_dirs
+    img = run_method.load_image(str(train_dir / "ok_00.png"), size=(20, 12))
+    assert img.shape == (12, 20, 3)
+    assert run_method.load_folder(str(train_dir), size=(20, 12))[0][1].shape == (12, 20, 3)

@@ -62,5 +62,8 @@
   "groupAdded": "Added folders",
   "folderOpenFailed": "Could not open folder: {path} ({error})",
   "noDatasetsHint": "No datasets. Use “Open folder…” to choose a folder with train/ and test/ (or a folder of such folders).",
+  "resolution": "Analysis resolution (long side)",
+  "resolutionHint": "Higher catches smaller defects but takes longer to train, infer and display. The min defect area is converted to keep the same physical size",
+  "analysisSize": "Analysis size: {w}×{h} px",
   "na": "—"
 }

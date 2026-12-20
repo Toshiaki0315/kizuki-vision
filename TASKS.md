@@ -8,7 +8,7 @@
 - [x] `pyproject.toml` + `tests/test_methods.py`
 
 ## Phase 1: Python エンジン検証
-- [x] `make setup-py && make test-py` の全通過確認 (278 tests, coverage 99%)
+- [x] `make setup-py && make test-py` の全通過確認 (288 tests, coverage 99%)
 - [x] 自動閾値キャリブレーション (`VisualAnomalyDetectorBase.calibrate`) を CLI に接続
 - [ ] PyTorch / MPS 対応の PaDiM / PatchCore 本格実装 (TDD)
 - [x] 複数手法一括比較 CLI (`methods/compare.py`, `ok_`/`ng_` ファイル名で正解率算出)
@@ -42,5 +42,6 @@
 - [x] 元画像の縦横比で表示 (解析は正方形に縮小するが、表示は元の比率に戻す)
 - [x] ネジ検査データセット `Screw-Inspection` (`tools/make_screws.py`、`make screws`): 320×240、学習 正常100 / 評価 正常50 + 欠陥5種×30 = 300枚、正解マスク付き。欠陥はバリ・欠損/潰れ/曲がり/十字穴つぶれ・サビ/油汚れ・メッキ違い (真鍮/黒/青/虹色)・形違い (六角/トルクス/頭なし/長すぎ)。正常品も横・斜め・立てた状態・真上と向きがバラバラ。約40MB のため git 管理外
 - [ ] `Screw-Inspection` は向きが揃っていないため、現行12手法の画像 AUROC はほぼ偶然 (0.42〜0.65、最良 PaDiM-Lite 0.651)。向きに依らない手法 (CNN 特徴の PatchCore、位置合わせの前処理など) の比較題材にする
-- [ ] 解析解像度の選択: GUI は 64×64 で解析するため、320×240 の画像では小さな欠陥 (油汚れ・バリ) が潰れる
-- [ ] 解析結果の転送量削減: 200枚 × 64×64 のマップで1手法あたり約13MB の JSON (全手法比較で約40秒)。マップを Float32 のバイナリで送る等
+- [x] 解析解像度の選択 (長辺 64 / 96 / 128 / 160 px、縦横比は維持。320×240 を 128 で解析すると 128×96)。最小欠陥面積は同じ実寸になるよう解像度に合わせて換算し、選択は保存。`Screw-Inspection` の画像 AUROC は 128 でもほぼ変わらず (PaDiM-Lite 0.651→0.623)、向きのばらつきが支配的
+- [x] 解析結果の転送量削減: 異常度マップを 16bit バイナリ (base64)、マスクを 8bit バイナリで送信。`Screw-Inspection` 64 で1手法あたり約13MB→4.2MB
+- [ ] 高解像度の全手法比較が遅い: `Screw-Inspection` を 128 で解析すると12手法で約55秒 (エンジン側、うち PatchCore-Lite と GMM が大半)。手法の並列実行や進捗に残り時間を出す等

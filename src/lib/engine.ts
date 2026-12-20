@@ -26,7 +26,8 @@ export interface FitResult {
   height: number;
   auto_threshold: number;
   calibration: Record<string, unknown>;
-  calibration_maps: number[][];
+  /** Held-out normal maps, row-major width x height. */
+  calibration_maps: ArrayLike<number>[];
   fit_ms: number;
   cached: boolean;
 }
@@ -36,8 +37,8 @@ export interface ImageResult {
   expected: "OK" | "NG" | null;
   /** Base64 PNG of the resized input. */
   input_png: string;
-  anomaly_map: number[];
-  gt_mask: number[] | null;
+  anomaly_map: ArrayLike<number>;
+  gt_mask: ArrayLike<number> | null;
   inference_ms: number;
 }
 
@@ -46,6 +47,51 @@ export interface AnalysisResult {
   images: ImageResult[];
   /** Width / height of the source images (the maps are square). */
   aspect?: number;
+}
+
+type Wire<T, K extends keyof T, V> = Omit<T, K> & { [P in K]: V };
+interface AnalysisWire {
+  fit: Wire<FitResult, "calibration_maps", string[]>;
+  images: Wire<ImageResult, "anomaly_map" | "gt_mask", string | null>[];
+  aspect?: number;
+  encoding?: { map: string; mask: string };
+}
+
+function bytes(base64: string): Uint8Array {
+  const bin = atob(base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Base64 little-endian uint16 (0..65535) to scores 0..1. */
+export function decodeMap(base64: string): Float32Array {
+  const b = bytes(base64);
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const out = new Float32Array(b.byteLength >> 1);
+  for (let i = 0; i < out.length; i++) out[i] = view.getUint16(i * 2, true) / 65535;
+  return out;
+}
+
+/** Base64 uint8 mask. */
+export function decodeMask(base64: string): Uint8Array {
+  return bytes(base64);
+}
+
+function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
+  const enc = wire.encoding;
+  if (enc?.map !== "u16le-base64" || enc?.mask !== "u8-base64") {
+    throw new Error(`Unsupported map encoding from the engine: ${JSON.stringify(enc)}`);
+  }
+  return {
+    fit: { ...wire.fit, calibration_maps: wire.fit.calibration_maps.map(decodeMap) },
+    images: wire.images.map((im) => ({
+      ...im,
+      anomaly_map: decodeMap(im.anomaly_map as string),
+      gt_mask: im.gt_mask === null ? null : decodeMask(im.gt_mask),
+    })),
+    aspect: wire.aspect,
+  };
 }
 
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -57,8 +103,9 @@ export function createEngine(invoke: InvokeFn) {
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
     openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),
-    analyzeAll: (method: string, dataset: string, size: number) =>
-      request<AnalysisResult>({ cmd: "analyze_all", method, dataset, size }),
+    /** `size` is the long side of the analysis image in pixels. */
+    analyzeAll: async (method: string, dataset: string, size: number) =>
+      decodeAnalysis(await request<AnalysisWire>({ cmd: "analyze_all", method, dataset, size })),
   };
 }
 
