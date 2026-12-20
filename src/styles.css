@@ -195,3 +195,10 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 0
 .compare-table tr.tie-best td { background: rgba(88, 166, 255, 0.08); }
 .tie-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: rgba(88, 166, 255, 0.3); margin-right: 4px; vertical-align: -1px; }
 .tie-note { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
+.recommend { border: 1px solid rgba(88, 166, 255, 0.45); background: rgba(88, 166, 255, 0.07); border-radius: 8px; padding: 8px 12px; margin: 8px 0 10px; }
+.recommend p { margin: 0 0 4px; }
+.recommend .hint { margin: 0 0 6px; }
+.export-section { margin-top: 14px; }
+.export-section summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 6px; }
+.export-section .hint { margin: 0 0 8px; }
+.info { color: var(--accent); cursor: help; }

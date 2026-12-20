@@ -351,6 +351,15 @@ describe("App", () => {
     // Same synthetic results for all three: none can be told apart from the top one.
     expect(document.querySelectorAll(".compare-table tr.tie-best")).toHaveLength(3);
     expect(document.querySelector(".tie-note")?.textContent).toContain("重なる 2 手法");
+    // All three equally accurate and fast: the first by id, already in use.
+    const rec = document.querySelector(".recommend")!;
+    expect(rec.textContent).toContain("おすすめ: 手法 padim_lite");
+    expect(rec.textContent).toContain("選択中の手法です");
+    // Picking another method in the table marks it there at once.
+    [...document.querySelectorAll<HTMLElement>(".compare-table tbody tr")].find((tr) => tr.textContent?.includes("pca_patch"))!.click();
+    await settle();
+    expect(document.querySelector(".compare-table tr.selected")?.textContent).toContain("pca_patch");
+    expect(document.querySelector(".recommend button")?.textContent).toBe("この手法にする");
   });
 
   it("exports the tables, the checks among them, into a new folder", async () => {
@@ -393,5 +402,16 @@ describe("App", () => {
     // Back to the first dataset: its exclusion still applies, and that fit was kept.
     expect(engine.analyzeAll.mock.calls.length).toBe(calls);
     expect(document.querySelector(".exclusion-note")?.textContent).toContain("1 枚");
+  });
+
+  it("folds the export section away until it is opened, and remembers that", async () => {
+    await startApp();
+    const section = () => document.querySelector<HTMLDetailsElement>("details.export-section")!;
+    expect(section().open).toBe(false);
+    expect(section().querySelector(".hint")!.getAttribute("title")).toContain("training_check.csv");
+    section().open = true;
+    section().dispatchEvent(new Event("toggle"));
+    await startApp();
+    expect(section().open).toBe(true);
   });
 });

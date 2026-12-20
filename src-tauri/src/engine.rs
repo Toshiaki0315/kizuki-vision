@@ -29,6 +29,16 @@ pub struct EngineConfig {
     pub workdir: PathBuf,
     /// Most engine processes run at the same time.
     pub workers: usize,
+    /// Extra environment variables for the engine (set for the bundled one).
+    pub env: Vec<(String, String)>,
+    /// The engine shipped inside the app (`make app`), not a repository's `.venv`.
+    pub bundled: bool,
+}
+
+/// Is `dir` an engine bundle made by `scripts/bundle_engine.sh`
+/// (`python/bin/python3` and `methods/gui_server.py`)?
+pub fn is_engine_bundle(dir: &Path) -> bool {
+    dir.join("python/bin/python3").is_file() && dir.join("methods/gui_server.py").is_file()
 }
 
 impl EngineConfig {
@@ -39,7 +49,37 @@ impl EngineConfig {
     /// (default: `<root>/.venv/bin/python`, made by `scripts/setup_python.sh`).
     /// There is no fallback to a system Python: when the venv is missing,
     /// `setup::check_environment` reports it and the GUI asks for the script.
-    pub fn resolve(root_env: Option<String>, python_env: Option<String>) -> Self {
+    ///
+    /// Without either override, an engine bundle (`bundled`: the app's
+    /// `Resources/engine`, see `is_engine_bundle`) comes first: its own Python,
+    /// packages, sample datasets and CNN weights (`TORCH_HOME`), so the app runs
+    /// on a Mac without the repository.
+    pub fn resolve(
+        root_env: Option<String>,
+        python_env: Option<String>,
+        bundled: Option<&Path>,
+    ) -> Self {
+        if let (None, None, Some(dir)) = (&root_env, &python_env, bundled) {
+            if is_engine_bundle(dir) {
+                return Self {
+                    program: dir.join("python/bin/python3"),
+                    args: vec!["-m".into(), "methods.gui_server".into()],
+                    workdir: dir.to_path_buf(),
+                    workers: DEFAULT_WORKERS,
+                    env: vec![
+                        (
+                            "TORCH_HOME".into(),
+                            dir.join("torch").to_string_lossy().into_owned(),
+                        ),
+                        // Nothing from the user's own Python setup, and no .pyc
+                        // written into the signed app (they are compiled in).
+                        ("PYTHONNOUSERSITE".into(), "1".into()),
+                        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
+                    ],
+                    bundled: true,
+                };
+            }
+        }
         let workdir = root_env
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
@@ -51,6 +91,8 @@ impl EngineConfig {
             args: vec!["-m".into(), "methods.gui_server".into()],
             workdir,
             workers: DEFAULT_WORKERS,
+            env: vec![],
+            bundled: false,
         }
     }
 
@@ -61,12 +103,15 @@ impl EngineConfig {
             .map_or(DEFAULT_WORKERS, |n| n.clamp(1, MAX_WORKERS))
     }
 
-    pub fn from_env() -> Self {
+    /// `resources`: the app's resource folder, which holds `engine/` in a packaged app.
+    pub fn from_env(resources: Option<&Path>) -> Self {
+        let bundle = resources.map(|r| r.join("engine"));
         Self {
             workers: Self::resolve_workers(std::env::var("KIZUKI_ENGINE_WORKERS").ok()),
             ..Self::resolve(
                 std::env::var("KIZUKI_ROOT").ok(),
                 std::env::var("KIZUKI_PYTHON").ok(),
+                bundle.as_deref(),
             )
         }
     }
@@ -148,6 +193,7 @@ impl Engine {
         let mut child = Command::new(&self.config.program)
             .args(&self.config.args)
             .current_dir(&self.config.workdir)
+            .envs(self.config.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -229,7 +275,7 @@ mod tests {
 
     #[test]
     fn resolve_uses_overrides() {
-        let c = EngineConfig::resolve(Some("/proj".into()), Some("/usr/bin/py".into()));
+        let c = EngineConfig::resolve(Some("/proj".into()), Some("/usr/bin/py".into()), None);
         assert_eq!(c.workdir, PathBuf::from("/proj"));
         assert_eq!(c.program, PathBuf::from("/usr/bin/py"));
         assert_eq!(c.args, vec!["-m", "methods.gui_server"]);
@@ -238,7 +284,7 @@ mod tests {
     #[test]
     fn resolve_points_at_the_venv_even_when_it_is_missing() {
         // No silent fallback to a system python3 without the packages.
-        let c = EngineConfig::resolve(Some("/nonexistent-root".into()), None);
+        let c = EngineConfig::resolve(Some("/nonexistent-root".into()), None, None);
         assert_eq!(
             c.program,
             PathBuf::from("/nonexistent-root/.venv/bin/python")
@@ -246,8 +292,59 @@ mod tests {
     }
 
     #[test]
+    fn resolve_prefers_an_engine_bundle_unless_overridden() {
+        let dir = std::env::temp_dir().join(format!("kizuki-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Not a bundle yet: the repository's venv as before.
+        assert!(!EngineConfig::resolve(None, None, Some(&dir)).bundled);
+        std::fs::create_dir_all(dir.join("python/bin")).unwrap();
+        std::fs::create_dir_all(dir.join("methods")).unwrap();
+        std::fs::write(dir.join("python/bin/python3"), "").unwrap();
+        std::fs::write(dir.join("methods/gui_server.py"), "").unwrap();
+        assert!(is_engine_bundle(&dir));
+
+        let c = EngineConfig::resolve(None, None, Some(&dir));
+        assert!(c.bundled);
+        assert_eq!(c.workdir, dir);
+        assert_eq!(c.program, dir.join("python/bin/python3"));
+        assert_eq!(c.args, vec!["-m", "methods.gui_server"]);
+        let torch_home = dir.join("torch").to_string_lossy().into_owned();
+        assert!(c.env.contains(&("TORCH_HOME".into(), torch_home)));
+        assert!(c
+            .env
+            .contains(&("PYTHONDONTWRITEBYTECODE".into(), "1".into())));
+
+        // Either override means a developer's choice: the bundle is left alone.
+        let root = EngineConfig::resolve(Some("/proj".into()), None, Some(&dir));
+        assert!(!root.bundled && root.env.is_empty());
+        assert_eq!(root.program, PathBuf::from("/proj/.venv/bin/python"));
+        assert!(!EngineConfig::resolve(None, Some("/usr/bin/py".into()), Some(&dir)).bundled);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_engine_gets_the_extra_environment() {
+        let e = Engine::new(EngineConfig {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                r#"read line; printf '{"id":1,"ok":true,"result":"%s"}\n' "$KIZUKI_TEST_VALUE""#
+                    .into(),
+            ],
+            workdir: std::env::temp_dir(),
+            workers: 1,
+            env: vec![("KIZUKI_TEST_VALUE".into(), "from-config".into())],
+            bundled: false,
+        });
+        assert_eq!(
+            e.request(json!({"cmd": "ping"})).unwrap(),
+            json!("from-config")
+        );
+    }
+
+    #[test]
     fn resolve_defaults_to_repository_venv() {
-        let c = EngineConfig::resolve(None, None);
+        let c = EngineConfig::resolve(None, None, None);
         assert!(c.workdir.join("methods").is_dir(), "{:?}", c.workdir);
         assert!(c.program.ends_with(".venv/bin/python"));
     }
@@ -296,6 +393,8 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             workdir: std::env::temp_dir(),
             workers,
+            env: vec![],
+            bundled: false,
         })
     }
 
@@ -356,7 +455,10 @@ mod tests {
 
     #[test]
     fn worker_count_comes_from_env_with_a_safe_default() {
-        assert_eq!(EngineConfig::resolve(None, None).workers, DEFAULT_WORKERS);
+        assert_eq!(
+            EngineConfig::resolve(None, None, None).workers,
+            DEFAULT_WORKERS
+        );
         assert_eq!(EngineConfig::resolve_workers(Some("2".into())), 2);
         assert_eq!(EngineConfig::resolve_workers(Some("0".into())), 1);
         assert_eq!(
@@ -371,7 +473,7 @@ mod tests {
 
     #[test]
     fn real_python_engine_answers_ping() {
-        let config = EngineConfig::resolve(None, None);
+        let config = EngineConfig::resolve(None, None, None);
         if !config.program.ends_with(".venv/bin/python") {
             // CI sets KIZUKI_REQUIRE_VENV so this test cannot pass by being skipped.
             assert!(
@@ -394,6 +496,8 @@ mod tests {
             args: vec![],
             workdir: std::env::temp_dir(),
             workers: 1,
+            env: vec![],
+            bundled: false,
         });
         assert!(missing
             .request(json!({}))

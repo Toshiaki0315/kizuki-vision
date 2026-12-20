@@ -30,8 +30,11 @@ pub struct EnvStatus {
     pub missing: Vec<String>,
     /// Error output when the check failed.
     pub detail: String,
-    /// What the user should run in Terminal to fix it.
+    /// What the user should run in Terminal to fix it; empty for the engine
+    /// shipped inside the app, which only reinstalling the app can repair.
     pub setup_command: String,
+    /// The checked environment is the one shipped inside the app.
+    pub bundled: bool,
 }
 
 /// What `python -m methods.check_env` prints.
@@ -55,12 +58,27 @@ pub fn setup_command(root: &Path) -> String {
     format!("bash '{quoted}'")
 }
 
-/// Run `python -m methods.check_env` in the project root.
-pub fn check_environment(python: &Path, root: &Path) -> EnvStatus {
-    check_with(python, &["-m", "methods.check_env"], root)
+/// Run `python -m methods.check_env` in the project root, the way the engine runs.
+pub fn check_environment(config: &crate::engine::EngineConfig) -> EnvStatus {
+    let mut status = check_with(
+        &config.program,
+        &["-m", "methods.check_env"],
+        &config.workdir,
+        &config.env,
+    );
+    if config.bundled {
+        status.bundled = true;
+        status.setup_command = String::new();
+    }
+    status
 }
 
-pub fn check_with(program: &Path, args: &[&str], root: &Path) -> EnvStatus {
+pub fn check_with(
+    program: &Path,
+    args: &[&str],
+    root: &Path,
+    env: &[(String, String)],
+) -> EnvStatus {
     let root_display = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut status = EnvStatus {
         ready: false,
@@ -71,13 +89,19 @@ pub fn check_with(program: &Path, args: &[&str], root: &Path) -> EnvStatus {
         missing: vec![],
         detail: String::new(),
         setup_command: setup_command(&root_display),
+        bundled: false,
     };
     if !root.is_dir() {
         status.problem = Some(Problem::CheckFailed);
         status.detail = format!("project folder not found: {}", root.display());
         return status;
     }
-    let output = match Command::new(program).args(args).current_dir(root).output() {
+    let output = match Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .output()
+    {
         Ok(output) => output,
         Err(e) => {
             // Not found (the usual case: no .venv yet), or not executable / wrong current dir.
@@ -123,7 +147,12 @@ mod tests {
     use super::*;
 
     fn sh(script: &str) -> EnvStatus {
-        check_with(Path::new("/bin/sh"), &["-c", script], &std::env::temp_dir())
+        check_with(
+            Path::new("/bin/sh"),
+            &["-c", script],
+            &std::env::temp_dir(),
+            &[],
+        )
     }
 
     #[test]
@@ -142,6 +171,7 @@ mod tests {
             Path::new("/no/such/.venv/bin/python"),
             &["-m", "x"],
             &std::env::temp_dir(),
+            &[],
         );
         assert!(!s.ready);
         assert_eq!(s.problem, Some(Problem::NoPython));
@@ -195,6 +225,7 @@ mod tests {
             Path::new("/bin/sh"),
             &["-c", "exit 0"],
             Path::new("/no/such/project"),
+            &[],
         );
         assert_eq!(s.problem, Some(Problem::CheckFailed));
         assert!(s.detail.contains("/no/such/project"));
@@ -221,6 +252,32 @@ mod tests {
             eprintln!("skipped: no .venv in the repository");
             return;
         }
-        assert!(check_environment(&python, &root).ready);
+        let config = crate::engine::EngineConfig::resolve(None, None, None);
+        assert_eq!(config.program, python);
+        assert!(check_environment(&config).ready);
+    }
+
+    #[test]
+    fn the_check_runs_with_the_engine_environment() {
+        let s = check_with(
+            Path::new("/bin/sh"),
+            &[
+                "-c",
+                r#"echo "{\"ok\": true, \"python\": \"$KIZUKI_TEST_VALUE\"}""#,
+            ],
+            &std::env::temp_dir(),
+            &[("KIZUKI_TEST_VALUE".into(), "3.99.0".into())],
+        );
+        assert_eq!(s.python_version.as_deref(), Some("3.99.0"));
+    }
+
+    #[test]
+    fn a_broken_bundled_engine_offers_no_setup_script() {
+        let mut config =
+            crate::engine::EngineConfig::resolve(Some("/no/such/app".into()), None, None);
+        config.bundled = true;
+        let s = check_environment(&config);
+        assert!(s.bundled && !s.ready);
+        assert_eq!(s.setup_command, "");
     }
 }

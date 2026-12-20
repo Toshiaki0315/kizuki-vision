@@ -50,4 +50,11 @@ describe("describeSetup", () => {
       }
     }
   });
+
+  it("asks to reinstall the app when its own environment is broken, with no script to run", () => {
+    const d = text({ ...base, bundled: true, setup_command: "", problem: "missing_packages", missing: ["torch"], detail: "boom" });
+    expect(d.reason).toContain("入れ直してください");
+    expect(d.command).toBeNull();
+    expect(d.detail).toBe("boom");
+  });
 });

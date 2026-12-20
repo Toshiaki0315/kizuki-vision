@@ -1,4 +1,4 @@
-.PHONY: dev app dmg test test-py test-ts test-rs lint setup-py samples screws compare check-licenses
+.PHONY: dev app dmg engine-bundle test test-py test-ts test-rs lint setup-py samples screws compare check-licenses
 
 APP_BUNDLE := src-tauri/target/release/bundle/macos/Kizuki-Vision.app
 DMG_DIR := src-tauri/target/release/bundle/dmg
@@ -12,17 +12,24 @@ node_modules: package.json
 dev: node_modules
 	npm run tauri dev
 
-# Build the release .app. Tauri ad-hoc signs the whole bundle
-# (bundle.macOS.signingIdentity = "-" in src-tauri/tauri.conf.json).
+# Build the release .app with the analysis engine inside (its own Python, the
+# packages of .venv, the samples and the CNN weights: scripts/bundle_engine.sh),
+# so it runs on a Mac without this repository. Ad-hoc signed
+# (bundle.macOS.signingIdentity = "-"; scripts/package_app.sh signs it again).
+# Needs .venv (make setup-py) and uv, which fetches a relocatable Python once.
 app: node_modules
 	npm run tauri build -- --bundles app
-	codesign --verify --deep --strict $(APP_BUNDLE)
+	bash scripts/package_app.sh
 	@echo "Built (ad-hoc signed): $(APP_BUNDLE)"
 
-# Build the release .dmg installer; the .app inside is ad-hoc signed the same way.
+# The .dmg installer of that .app.
 dmg: node_modules
-	npm run tauri build -- --bundles dmg
-	@echo "Built (ad-hoc signed app inside): $$(ls $(DMG_DIR)/*.dmg)"
+	npm run tauri build -- --bundles app
+	bash scripts/package_app.sh --dmg
+
+# Only the engine bundle the app carries (src-tauri/target/engine-bundle).
+engine-bundle:
+	bash scripts/bundle_engine.sh
 
 # Python >= 3.10 venv in .venv with methods/requirements.txt (the app asks for this too).
 setup-py:

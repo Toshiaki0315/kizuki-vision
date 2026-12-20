@@ -28,6 +28,7 @@ import { ResultStore } from "../lib/results";
 import { describeSetup, type EnvStatus } from "../lib/setup";
 import { Session, SessionCache } from "../lib/session";
 import { ciRange, fmt, h, pct } from "./dom";
+import { recommend } from "../lib/recommend";
 import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, exportImagePng, HIST_PAD, VIEW_SIZE } from "./draw";
 import {
   comparisonTable,
@@ -41,6 +42,8 @@ import {
 } from "../lib/exporter";
 import { thresholdFromX } from "../lib/histogram";
 
+/** localStorage key: whether the export section is unfolded. */
+const EXPORT_OPEN_KEY = "kizuki.exportOpen";
 const DEFAULT_MIN_AREA = 20;
 const PREFERRED_METHOD = "padim_lite";
 const PREFERRED_DATASET = "基板配線";
@@ -254,6 +257,8 @@ export class App {
     this.methodId = id;
     this.renderMethods();
     this.renderGuide();
+    // The comparison marks the method in use (selected row, recommendation).
+    this.renderCompare();
     void this.analyze();
   }
 
@@ -528,11 +533,7 @@ export class App {
           this.refs.metrics,
           h("h3", {}, this.t("datasetSummary")),
           this.refs.summary,
-          h("h3", {}, this.t("exportPanel")),
-          h("p", { class: "hint" }, this.t("exportHint")),
-          h("label", { class: "check" }, exportImages, " ", this.t("exportWithImages")),
-          h("div", { class: "export-actions" }, this.refs.exportButton, this.refs.revealButton),
-          this.refs.exportStatus,
+          this.exportSection(exportImages),
         ),
         h("section", { class: "panel guide" }, h("h2", {}, this.t("guidePanel")), this.refs.guide),
         h(
@@ -567,7 +568,7 @@ export class App {
     const d = describeSetup(setup.status);
     const copy = h("button", { class: "small" }, this.t("setupCopy"));
     copy.addEventListener("click", () => {
-      void navigator.clipboard.writeText(d.command).then(() => (copy.textContent = this.t("setupCopied")));
+      void navigator.clipboard.writeText(d.command ?? "").then(() => (copy.textContent = this.t("setupCopied")));
     });
     const recheck = h(
       "button",
@@ -589,12 +590,12 @@ export class App {
           { class: "panel setup-card" },
           h("h2", {}, this.t("setupTitle")),
           h("p", { class: "setup-reason" }, this.t(d.reason.key, d.reason.vars)),
-          h("p", {}, this.t("setupHowTo")),
-          h("div", { class: "setup-command" }, h("code", {}, d.command), copy),
+          d.command === null ? null : h("p", {}, this.t("setupHowTo")),
+          d.command === null ? null : h("div", { class: "setup-command" }, h("code", {}, d.command), copy),
           d.detail
             ? h("details", {}, h("summary", {}, this.t("setupDetail")), h("pre", { class: "setup-detail" }, d.detail))
             : null,
-          setup.retried && !setup.checking ? h("p", { class: "notice" }, this.t("setupStillNotReady")) : null,
+          setup.retried && !setup.checking && d.command !== null ? h("p", { class: "notice" }, this.t("setupStillNotReady")) : null,
           h("div", { class: "setup-actions" }, recheck),
         ),
       ),
@@ -1302,6 +1303,60 @@ export class App {
     );
   }
 
+  /**
+   * The export controls, folded away by default (remembered): they are used now
+   * and then and would push the numbers above out of view. The full description
+   * of the files is in the tooltip of the short one.
+   */
+  private exportSection(exportImages: HTMLInputElement): HTMLElement {
+    const details = h(
+      "details",
+      { class: "export-section" },
+      h("summary", {}, this.t("exportPanel")),
+      h("p", { class: "hint", title: this.t("exportHint") }, this.t("exportHintShort"), h("span", { class: "info" }, " ⓘ")),
+      h("label", { class: "check" }, exportImages, " ", this.t("exportWithImages")),
+      h("div", { class: "export-actions" }, this.refs!.exportButton, this.refs!.revealButton),
+    ) as HTMLDetailsElement;
+    details.open = localStorage.getItem(EXPORT_OPEN_KEY) === "1";
+    details.addEventListener("toggle", () => localStorage.setItem(EXPORT_OPEN_KEY, details.open ? "1" : "0"));
+    // The status stays visible with the section folded, so a finished export is never missed.
+    return h("div", {}, details, this.refs!.exportStatus);
+  }
+
+  /** The method to use (accurate first, then fast), with a button to switch to it. */
+  private recommendation(rows: CompareRow[], missing: number, name: (id: string) => string): HTMLElement[] {
+    const rec = recommend(rows);
+    if (!rec) return [];
+    const row = rows.find((r) => r.method === rec.method)!;
+    const others = rec.contenders.filter((m) => m !== rec.method);
+    const why =
+      others.length === 0
+        ? this.t("recommendClear")
+        : rec.method === rec.mostAccurate
+          ? this.t("recommendTiedFastest", { others: others.map(name).join("、") })
+          : this.t("recommendFaster", {
+              best: name(rec.mostAccurate),
+              others: others.map(name).join("、"),
+              times: rec.speedup.toFixed(1),
+            });
+    return [
+      h(
+        "div",
+        { class: "recommend" },
+        h(
+          "p",
+          {},
+          h("strong", {}, `${this.t("recommendLabel")}: ${name(rec.method)}`),
+          ` — ${this.t("colAccuracy")} ${pct(row.accuracy)} (${this.t("ciLabel")} ${ciRange(row.ci.accuracy)})、${this.t("inferShort")} ${fmt(row.inferMs, 1, " ms")}`,
+        ),
+        h("p", { class: "hint" }, why, missing > 0 ? ` ${this.t("recommendPartial", { n: missing })}` : ""),
+        rec.method === this.methodId
+          ? h("span", { class: "muted" }, this.t("recommendInUse"))
+          : h("button", { class: "small", onclick: () => this.selectMethod(rec.method) }, this.t("recommendUse")),
+      ),
+    ];
+  }
+
   private renderCompare() {
     if (!this.refs || this.datasets.length === 0) return;
     const rows = this.compareRows();
@@ -1387,7 +1442,7 @@ export class App {
             h("span", { class: "tie-swatch" }),
             ties.size > 1 ? this.t("compareTieNote", { n: ties.size - 1 }) : this.t("compareTieNone"),
           );
-    this.refs.compare.replaceChildren(controls, h("div", { class: "table-wrap" }, table), note);
+    this.refs.compare.replaceChildren(controls, ...this.recommendation(rows, missing, name), h("div", { class: "table-wrap" }, table), note);
   }
 }
 

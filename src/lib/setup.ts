@@ -13,12 +13,14 @@ export interface EnvStatus {
   missing: string[];
   detail: string;
   setup_command: string;
+  /** The environment shipped inside the app: only reinstalling the app repairs it. */
+  bundled?: boolean;
 }
 
 export interface SetupDescription {
   reason: { key: MessageKey; vars: Record<string, string> };
-  /** Command for the user to run in Terminal. */
-  command: string;
+  /** Command for the user to run in Terminal; null for the app's own environment. */
+  command: string | null;
   /** Error output worth showing, if any. */
   detail: string | null;
 }
@@ -36,5 +38,8 @@ export function describeSetup(s: EnvStatus): SetupDescription {
         return { key: "setupCheckFailed", vars: {} };
     }
   })();
-  return { reason, command: s.setup_command, detail: s.problem === "check_failed" && s.detail ? s.detail : null };
+  const detail = s.problem === "check_failed" && s.detail ? s.detail : null;
+  // Whatever the check printed helps when reporting a broken app.
+  if (s.bundled) return { reason: { key: "setupBundledBroken", vars: {} }, command: null, detail: s.detail || null };
+  return { reason, command: s.setup_command, detail };
 }

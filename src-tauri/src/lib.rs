@@ -4,6 +4,8 @@ pub mod setup;
 
 use std::sync::Arc;
 
+use tauri::Manager;
+
 use engine::{Engine, EngineConfig};
 use export::{ExportFile, Exports};
 use serde_json::Value;
@@ -37,12 +39,9 @@ fn project_root(engine: tauri::State<'_, Arc<Engine>>) -> String {
 #[tauri::command]
 async fn environment_check(engine: tauri::State<'_, Arc<Engine>>) -> Result<EnvStatus, String> {
     let engine = Arc::clone(engine.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        let config = engine.config();
-        setup::check_environment(&config.program, &config.workdir)
-    })
-    .await
-    .map_err(|e| format!("environment check failed: {e}"))
+    tauri::async_runtime::spawn_blocking(move || setup::check_environment(engine.config()))
+        .await
+        .map_err(|e| format!("environment check failed: {e}"))
 }
 
 /// How many engine requests run at the same time (the comparison batch size).
@@ -83,7 +82,14 @@ async fn export_reveal(exports: tauri::State<'_, Exports>, folder: String) -> Re
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::new(Engine::new(EngineConfig::from_env())))
+        .setup(|app| {
+            // A packaged app (`make app`) carries its own engine in Resources/engine.
+            let resources = app.path().resource_dir().ok();
+            app.manage(Arc::new(Engine::new(EngineConfig::from_env(
+                resources.as_deref(),
+            ))));
+            Ok(())
+        })
         .manage(Exports::default())
         .invoke_handler(tauri::generate_handler![
             health_check,
