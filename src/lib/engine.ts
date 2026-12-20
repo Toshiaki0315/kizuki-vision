@@ -109,6 +109,9 @@ function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
   };
 }
 
+/** A file to export: UTF-8 text or base64-encoded bytes, at a path inside the export folder. */
+export type ExportFile = { path: string; text: string } | { path: string; base64: string };
+
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 export function createEngine(invoke: InvokeFn) {
@@ -132,6 +135,10 @@ export function createEngine(invoke: InvokeFn) {
       const n = await invoke("engine_workers", undefined).catch(() => 1);
       return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1;
     },
+    /** Make a new folder `<dir>/<name>` (suffixed when taken) to export into; resolves to its path. */
+    exportCreate: (dir: string, name: string) => invoke("export_create", { dir, name }) as Promise<string>,
+    /** Write new files into a folder made by `exportCreate`; never overwrites. */
+    exportWrite: (folder: string, files: ExportFile[]) => invoke("export_write", { folder, files }) as Promise<number>,
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
     openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),

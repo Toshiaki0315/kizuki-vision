@@ -74,6 +74,28 @@ describe("engine workers", () => {
   });
 });
 
+describe("export", () => {
+  it("creates the export folder and returns its path", async () => {
+    const invoke = vi.fn().mockResolvedValue("/out/run");
+    await expect(createEngine(invoke).exportCreate("/out", "run")).resolves.toBe("/out/run");
+    expect(invoke).toHaveBeenCalledWith("export_create", { dir: "/out", name: "run" });
+  });
+
+  it("writes files into it and returns how many were written", async () => {
+    const invoke = vi.fn().mockResolvedValue(2);
+    const files = [
+      { path: "a.csv", text: "x" },
+      { path: "images/1.png", base64: "eA==" },
+    ];
+    await expect(createEngine(invoke).exportWrite("/out/run", files)).resolves.toBe(2);
+    expect(invoke).toHaveBeenCalledWith("export_write", { folder: "/out/run", files });
+  });
+
+  it("passes errors on", async () => {
+    await expect(createEngine(vi.fn().mockRejectedValue("not a folder")).exportCreate("/x", "r")).rejects.toBe("not a folder");
+  });
+});
+
 describe("binary maps", () => {
   const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
 

@@ -1,7 +1,7 @@
 /** Kizuki-Vision main window: dataset/method picker, 3-view inspection, sliders, method guide. */
 import { CompareRowCache, sortRows, type CompareRow, type SortDir, type SortKey } from "../lib/compare";
 import { DatasetCatalog } from "../lib/datasets";
-import { PREPROCESSING, type AnalysisOptions, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
+import { PREPROCESSING, type AnalysisOptions, type ExportFile, type DatasetInfo, type Engine, type MethodInfo, type Preprocess } from "../lib/engine";
 import { ALLOWED_FPRS, readAllowedFpr, writeAllowedFpr } from "../lib/fpr";
 import { isCorrect, outcome, OUTCOME_KEYS } from "../lib/outcome";
 import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
@@ -11,12 +11,15 @@ import { ResultStore } from "../lib/results";
 import { describeSetup, type EnvStatus } from "../lib/setup";
 import { Session } from "../lib/session";
 import { fmt, h, pct } from "./dom";
-import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, HIST_PAD, VIEW_SIZE } from "./draw";
+import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, exportImagePng, HIST_PAD, VIEW_SIZE } from "./draw";
+import { comparisonTable, exportFolderName, imageFileName, imageTable, settingsTable, toCsv } from "../lib/exporter";
 import { thresholdFromX } from "../lib/histogram";
 
 const DEFAULT_MIN_AREA = 20;
 const PREFERRED_METHOD = "padim_lite";
 const PREFERRED_DATASET = "基板配線";
+/** Exported images sent to the backend per request. */
+const EXPORT_BATCH = 8;
 
 interface Refs {
   threshold: HTMLInputElement;
@@ -38,6 +41,8 @@ interface Refs {
   histogramLegend: HTMLElement;
   overlay: HTMLElement;
   error: HTMLElement;
+  exportButton: HTMLButtonElement;
+  exportStatus: HTMLElement;
 }
 
 export class App {
@@ -69,6 +74,10 @@ export class App {
   private workers = 1;
   private compareSort: { key: SortKey; dir: SortDir } = { key: "imageAuroc", dir: "desc" };
   private readonly rowCache = new CompareRowCache();
+  private exportImages = true;
+  private exporting = false;
+  /** Last export message and whether it is an error. */
+  private exportMessage: { text: string; error: boolean } | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -231,6 +240,87 @@ export class App {
     this.selectDataset(this.datasets[0]?.path ?? "");
   }
 
+  /** Save the current results (CSV, and optionally images) into a new folder the user picks. */
+  private async exportResults(): Promise<void> {
+    const s = this.session;
+    if (!s || this.exporting) return;
+    const dir = await this.pickFolder();
+    if (!dir) return;
+    this.exporting = true;
+    const at = new Date();
+    const tr = (k: MessageKey) => this.t(k);
+    const methodName = (id: string) => {
+      const m = this.methods.find((x) => x.id === id);
+      return m ? localize(m.name, this.lang) : id;
+    };
+    // Snapshot now: sliders may move while the images are written.
+    const methodId = this.methodId;
+    const dataset = this.dataset;
+    const evals = s.evaluateAll();
+    const scores = s.imageScores();
+    const threshold = s.threshold;
+    const total = this.exportImages ? evals.length : 0;
+    const progress = (done: number) => {
+      this.exportMessage = { text: this.t("exportProgress", { done, total }), error: false };
+      this.refreshStatus();
+    };
+    const tables: ExportFile[] = [
+      { path: "images.csv", text: toCsv(imageTable(s, tr)) },
+      { path: "comparison.csv", text: toCsv(comparisonTable(this.compareRows(), methodName, tr)) },
+      {
+        path: "settings.csv",
+        text: toCsv(
+          settingsTable(
+            {
+              dataset: dataset.name,
+              datasetPath: dataset.path,
+              method: methodName(methodId),
+              methodId,
+              size: this.size,
+              preprocess: this.preprocess,
+              session: s,
+              exportedAt: at,
+            },
+            tr,
+          ),
+        ),
+      },
+    ];
+    try {
+      progress(0);
+      const folder = await this.engine.exportCreate(dir, exportFolderName(dataset.name, methodId, at));
+      await this.engine.exportWrite(folder, tables);
+      const aspect = s.result.aspect ?? 1;
+      for (let start = 0; start < total; start += EXPORT_BATCH) {
+        const batch: ExportFile[] = [];
+        for (let i = start; i < Math.min(total, start + EXPORT_BATCH); i++) {
+          const e = evals[i];
+          const input = await decodePng(e.image.input_png);
+          const caption = this.t("exportCaption", {
+            image: e.image.image,
+            verdict: e.judgement.label,
+            expected: e.image.expected ?? this.t("na"),
+            score: scores[i].score.toFixed(3),
+            method: methodName(methodId),
+            threshold: threshold.toFixed(3),
+          });
+          batch.push({
+            path: imageFileName(i, e.image.image, total),
+            base64: exportImagePng(input, e.image.anomaly_map, e.judgement.mask, e.judgement.bboxes, e.image.gt_mask, caption, aspect),
+          });
+        }
+        await this.engine.exportWrite(folder, batch);
+        progress(Math.min(total, start + EXPORT_BATCH));
+      }
+      this.exportMessage = { text: this.t("exportDone", { path: folder }), error: false };
+    } catch (e) {
+      this.exportMessage = { text: this.t("exportFailed", { error: String(e) }), error: true };
+    } finally {
+      this.exporting = false;
+      this.refreshStatus();
+    }
+  }
+
   // --- layout ------------------------------------------------------------
 
   private renderShell(): void {
@@ -286,7 +376,11 @@ export class App {
       histogramLegend: h("div", { class: "histogram-legend" }),
       overlay: h("div", { class: "overlay", hidden: true }),
       error: h("div", { class: "error", hidden: true }),
+      exportButton: h("button", { class: "action", onclick: () => void this.exportResults() }, this.t("exportRun")),
+      exportStatus: h("p", { class: "export-status" }),
     };
+    const exportImages = h("input", { type: "checkbox", checked: this.exportImages });
+    exportImages.addEventListener("change", () => (this.exportImages = exportImages.checked));
 
     const datasetSelect = h("select", { "aria-label": this.t("dataset"), disabled: this.datasets.length === 0 });
     const current = this.dataset?.path;
@@ -369,6 +463,11 @@ export class App {
           this.refs.metrics,
           h("h3", {}, this.t("datasetSummary")),
           this.refs.summary,
+          h("h3", {}, this.t("exportPanel")),
+          h("p", { class: "hint" }, this.t("exportHint")),
+          h("label", { class: "check" }, exportImages, " ", this.t("exportWithImages")),
+          h("div", { class: "export-actions" }, this.refs.exportButton),
+          this.refs.exportStatus,
         ),
         h("section", { class: "panel guide" }, h("h2", {}, this.t("guidePanel")), this.refs.guide),
         h(
@@ -595,6 +694,10 @@ export class App {
     r.error.hidden = this.error === null;
     r.error.textContent = this.error ?? "";
     for (const input of r.methods.querySelectorAll("input")) input.disabled = this.loading !== null;
+    r.exportButton.disabled = this.exporting || this.loading !== null || !this.session;
+    r.exportStatus.hidden = this.exportMessage === null;
+    r.exportStatus.textContent = this.exportMessage?.text ?? "";
+    r.exportStatus.classList.toggle("error-text", this.exportMessage?.error ?? false);
   }
 
   private update() {

@@ -183,3 +183,48 @@ export function drawHistogram(canvas: HTMLCanvasElement, view: HistogramView, bi
     ctx.fill();
   }
 }
+
+/** Where the three views go in an exported image: side by side under a caption line. */
+export function exportLayout(aspect = 1) {
+  const panel = viewSize(aspect);
+  const gap = 8;
+  const caption = 26;
+  return {
+    panel,
+    gap,
+    caption,
+    xs: [0, 1, 2].map((i) => gap + i * (panel.w + gap)),
+    y: caption,
+    width: 3 * panel.w + 4 * gap,
+    height: caption + panel.h + gap,
+  };
+}
+
+/** Input, heatmap and detection side by side with a caption, as base64 PNG (no data: prefix). */
+export function exportImagePng(
+  input: ImageData,
+  scores: ArrayLike<number>,
+  mask: ArrayLike<number>,
+  bboxes: BBox[],
+  gtMask: ArrayLike<number> | null,
+  caption: string,
+  aspect = 1,
+): string {
+  const views = [0, 1, 2].map(() => document.createElement("canvas"));
+  drawInput(views[0], input, aspect);
+  drawHeatmap(views[1], scores, input.width, input.height, aspect);
+  drawDetected(views[2], input, mask, bboxes, gtMask, aspect);
+  const l = exportLayout(aspect);
+  const out = document.createElement("canvas");
+  out.width = l.width;
+  out.height = l.height;
+  const ctx = out.getContext("2d")!;
+  ctx.fillStyle = "#14161b";
+  ctx.fillRect(0, 0, l.width, l.height);
+  ctx.fillStyle = "#e6e8ee";
+  ctx.font = "13px -apple-system, 'Hiragino Sans', sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillText(caption, l.gap, l.caption / 2, l.width - 2 * l.gap);
+  views.forEach((v, i) => ctx.drawImage(v, l.xs[i], l.y));
+  return out.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+}
