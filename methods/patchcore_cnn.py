@@ -90,6 +90,22 @@ def greedy_coreset(points, n: int, first: int = 0):
     return chosen
 
 
+def sharpen(dist, radius: int, power: float):
+    """Scale each grid distance by ``(d / local peak) ** power``.
+
+    A CNN feature sees a wide neighbourhood, so a small defect raises the
+    distance of every grid cell whose receptive field contains it: a wide hill
+    around the defect. Cells below the highest distance within ``radius`` cells
+    (the hill's slopes) are pushed down, the peak itself and flat (normal)
+    areas stay. ``dist`` is (N, 1, h, w); ``radius=0`` turns it off.
+    """
+    if radius <= 0:
+        return dist
+    import torch.nn.functional as F
+    peak = F.max_pool2d(dist, kernel_size=2 * radius + 1, stride=1, padding=radius)
+    return dist * (dist / peak.clamp_min(1e-12)) ** float(power)
+
+
 def _uses_pretrained() -> bool:
     return os.environ.get("KIZUKI_CNN_WEIGHTS", "pretrained").lower() != "random"
 
@@ -107,23 +123,30 @@ class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
             "384 次元ベクトルを 3×3 の近傍で平均してパッチ特徴にします。正常画像のパッチから、互いに最も離れたものを順に選ぶ"
             "貪欲法 (コアセット) で 1 割 (最大 4096 個) を選んでメモリバンクとし、"
             "各テストパッチから最近傍の正常パッチまでの距離を異常度とします。"
+            "CNN の特徴は周囲の広い範囲を見ているため、小さな欠陥でも周りのパッチまで距離が上がり、山の裾が広がります。"
+            "そこで各パッチの距離に「近傍 (3×3 パッチ) の最大値に対する比」を掛けて裾を弱め、欠陥の位置を絞ります。"
             "距離マップを元の解像度に拡大してガウスぼかしをかけ、正常パッチどうしの距離分布 (別の画像の最近傍) で 0〜1 に正規化します。"
             "Apple Silicon では GPU (MPS) で計算します。"
         ),
         algorithm_en=(
             "Upscales the image to input_size on the long side, concatenates ResNet18 layer2 (1/8) and upsampled layer3 (1/16) "
             "features into 384-d vectors and averages them over a 3x3 neighbourhood. A greedy k-center coreset keeps 10 % of the "
-            "normal patches (at most 4096) as the memory bank; a test patch scores its distance to the nearest bank patch. The distance map is upsampled, Gaussian-smoothed and normalized by the distribution of "
+            "normal patches (at most 4096) as the memory bank; a test patch scores its distance to the nearest bank patch. "
+            "A CNN feature sees a wide neighbourhood, so even a small defect raises the distance of the patches around it; "
+            "each distance is multiplied by its ratio to the highest distance among its 3x3 neighbours to cut those slopes "
+            "and tighten the defect region. The distance map is upsampled, Gaussian-smoothed and normalized by the distribution of "
             "normal-to-other-normal-image distances. Runs on the Apple Silicon GPU (MPS)."
         ),
         pros_ja=["向きや位置が多少ばらついても、形や質感の違いを捉えやすい", "MVTec AD などで高精度な教師なし外観検査の代表手法", "学習は特徴の保存だけで速い"],
         pros_en=["Robust to moderate pose / position changes; sees shape and texture", "State-of-the-art paradigm on MVTec AD", "Training only stores features, so it is fast"],
-        cons_ja=["PyTorch と学習済み重み (約45MB) が必要", "画像を拡大して CNN に通すため、解像度が低いと細かい欠陥は見えにくい", "正常画像の枚数に比例してメモリと推論時間が増える"],
-        cons_en=["Needs PyTorch and pretrained weights (~45 MB)", "Small defects can vanish at low analysis resolution", "Memory and inference time grow with the number of normal images"],
+        cons_ja=["PyTorch と学習済み重み (約45MB) が必要", "画像を拡大して CNN に通すため、解像度が低いと細かい欠陥は見えにくい", "CNN の見る範囲が広いので、数画素の欠陥は実物より広い領域として検出されやすい", "正常画像の枚数に比例してメモリと推論時間が増える"],
+        cons_en=["Needs PyTorch and pretrained weights (~45 MB)", "Small defects can vanish at low analysis resolution", "The wide receptive field makes a defect of a few pixels show up larger than it is", "Memory and inference time grow with the number of normal images"],
         default_params={
             "input_size": 256,
             "coreset_ratio": 0.1,
             "coreset_max": 4096,
+            "sharpen_radius": 1,
+            "sharpen_power": 1.0,
             "headroom": 2.0,
             "ref_samples": 4096,
             "seed": 0,
@@ -237,6 +260,7 @@ class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
         import torch.nn.functional as F
         n, gh, gw, c = grids.shape
         d = self._min_dist(grids.reshape(-1, c), self.bank_).reshape(n, 1, gh, gw)
+        d = sharpen(d, int(self.params["sharpen_radius"]), float(self.params["sharpen_power"]))
         up = F.interpolate(d, size=shape, mode="bilinear", align_corners=False)[:, 0]
         raws = up.float().cpu().numpy()
         sigma = max(4.0 * max(shape) / float(self.params["input_size"]), 0.5)

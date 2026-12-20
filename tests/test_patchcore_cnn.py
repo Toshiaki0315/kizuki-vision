@@ -178,3 +178,36 @@ def test_pretrained_weights_are_loaded_from_the_cache(monkeypatch, tmp_path):
         assert pc.PatchcoreCnnDetector().fit(_normals(2)).anomaly_map(_normals(1)[0]).shape == (48, 64)
     finally:
         pc._extractor.cache_clear()
+
+
+# --- sharpening: suppress the tails a CNN's receptive field spreads around a defect ----
+
+def test_sharpen_keeps_a_flat_map_and_peaks():
+    d = torch.full((1, 1, 6, 8), 2.0)
+    np.testing.assert_allclose(pc.sharpen(d, 1, 1.0).numpy(), d.numpy())
+    d[0, 0, 3, 4] = 10.0
+    out = pc.sharpen(d, 1, 1.0)[0, 0]
+    assert out[3, 4] == pytest.approx(10.0)  # the peak itself is unchanged
+    assert out[3, 5] == pytest.approx(2.0 * 2.0 / 10.0)  # neighbour scaled by its ratio to the peak
+    assert out[0, 0] == pytest.approx(2.0)  # out of the peak's reach
+
+
+def test_sharpen_radius_zero_is_off():
+    d = torch.rand((2, 1, 5, 5))
+    assert torch.equal(pc.sharpen(d, 0, 1.0), d)
+
+
+def test_sharpening_shrinks_the_detected_region_around_a_defect():
+    from methods.base import defect_mask
+    imgs = _normals(8, 64, 64)
+    test = _normals(1, 64, 64, seed=21)[0]
+    test[28:34, 28:34] = [0.95, 0.1, 0.1]
+    truth = np.zeros((64, 64), bool)
+    truth[28:34, 28:34] = True
+    areas = {}
+    for r in (0, 1):
+        det = pc.PatchcoreCnnDetector({"sharpen_radius": r}).fit_calibrate(imgs, min_area=4)
+        region = defect_mask(det.anomaly_map(test) >= det.auto_threshold_, 4)
+        assert region[31, 31], r  # the defect is still found
+        areas[r] = region.sum()
+    assert areas[1] < areas[0]
