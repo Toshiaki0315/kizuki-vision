@@ -11,6 +11,8 @@ class ColorHistDiffDetector(VisualAnomalyDetectorBase):
         category="cv",
         name_ja='色距離マップ (RGB)',
         name_en='Color Distance Map',
+        tag_ja="色の変化に強い",
+        tag_en="Good at colour changes",
         summary_ja='正常画像の平均色分布から大きく外れた色異常を検出。',
         summary_en='Flags pixels whose RGB color deviates from normal global color distribution.',
         algorithm_ja='正常画像全体のRGB平均と共分散を用いて各画素の色距離を計算します。スコアは正常画像の生スコア分布 (中央値→0、99%点→1/headroom) で正規化します。',

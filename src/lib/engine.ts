@@ -18,6 +18,8 @@ export interface AnalysisOptions {
 export interface MethodInfo {
   id: string;
   name: Localized;
+  /** A few words on what the method is good for. */
+  tag?: Localized;
   summary: Localized;
   algorithm: Localized;
   pros: Localized<string[]>;

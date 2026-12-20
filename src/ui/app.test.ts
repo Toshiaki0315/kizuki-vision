@@ -44,6 +44,7 @@ const METHODS = ["padim_lite", "patchcore_cnn", "pca_patch"];
 const methodInfo = (id: string): MethodInfo => ({
   id,
   name: { ja: `手法 ${id}`, en: `Method ${id}` },
+  ...(id === "patchcore_cnn" ? {} : { tag: { ja: `特徴 ${id}`, en: `Trait ${id}` } }),
   summary: {},
   algorithm: {},
   pros: {},
@@ -360,7 +361,7 @@ describe("App", () => {
   it("tallies from the analysed methods and offers to compare the rest", async () => {
     const engine = await startApp();
     // Two methods analysed: enough to tally, with a note for the third.
-    document.querySelector<HTMLInputElement>('.method input[value="patchcore_cnn"]')!.click();
+    await choose("手法", "patchcore_cnn");
     await settle();
     await click("ラベルの点検");
     expect(document.querySelector(".need-compare.partial")?.textContent).toContain("2/3 手法の結果で集計しています");
@@ -513,7 +514,7 @@ describe("App", () => {
     // The outcome stays, now marking the setting in use.
     expect(document.querySelector(".search-result tr.selected")?.textContent).toContain("160 px・位置合わせ");
     // The comparison table shows the method analysed at the new setting.
-    const compared = [...document.querySelectorAll(".compare-table:not(.search-table) tbody tr")].map((r) => r.textContent);
+    const compared = [...document.querySelectorAll(".compare-table:not(.search-table) tbody tr:not(.pending)")].map((r) => r.textContent);
     expect(compared).toHaveLength(1);
     expect(compared[0]).toContain("手法 padim_lite");
   });
@@ -577,14 +578,125 @@ describe("App around the analysis", () => {
     expect(document.querySelector(".setup")).toBeNull();
   });
 
+  it("offers the methods in a drop-down list: one is in use at a time", async () => {
+    const engine = await startApp();
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="手法"]')!;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual(METHODS.map((id) => [id, `手法 ${id}`]));
+    expect(select.value).toBe("padim_lite");
+    expect(document.querySelector('input[type="radio"]')).toBeNull();
+
+    await choose("手法", "pca_patch");
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("pca_patch", DATASET.path, { size: 64, preprocess: "none", exclude: [] });
+    expect(document.querySelector(".guide-card.selected .method-name")?.textContent).toBe("手法 pca_patch");
+    expect(select.disabled).toBe(false);
+  });
+
+  it("shows the inspection, the comparison and the guide one at a time, in tabs", async () => {
+    await startApp();
+    const tabs = () => [...document.querySelectorAll<HTMLButtonElement>(".main-tab")];
+    const shown = () => [...document.querySelectorAll<HTMLElement>(".tab-page")].filter((p) => !p.hidden).map((p) => p.dataset.tab);
+    expect(tabs().map((b) => b.textContent)).toEqual(["検査・スコア分析", "手法比較", "手法ガイド"]);
+    expect(shown()).toEqual(["inspect"]);
+    expect(tabs().map((b) => b.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+
+    tabs()[1].click();
+    expect(shown()).toEqual(["compare"]);
+    expect(tabs()[1].classList.contains("active")).toBe(true);
+    expect(document.querySelector('.tab-page[data-tab="compare"] .compare-body')).not.toBeNull();
+
+    tabs()[2].click();
+    expect(shown()).toEqual(["guide"]);
+    expect(document.querySelector('.tab-page[data-tab="guide"] .guide-card.selected .method-name')?.textContent).toBe("手法 padim_lite");
+
+    // The tab survives the screen being rebuilt (here, by switching the language).
+    await click("English");
+    expect(shown()).toEqual(["guide"]);
+    expect(tabs().map((b) => b.textContent)).toEqual(["Inspection & scores", "Method Comparison", "Method Guide"]);
+  });
+
+  it("always lists every method in the comparison and in the guide", async () => {
+    const engine = await startApp();
+    const rows = () => [...document.querySelectorAll<HTMLTableRowElement>(".compare-table:not(.search-table) tbody tr")];
+    // Only the method in use has been analysed: the others are listed without figures.
+    expect(rows().map((r) => r.cells[0].textContent)).toEqual(METHODS.map((id) => `手法 ${id}`));
+    expect(rows().map((r) => r.classList.contains("pending"))).toEqual([false, true, true]);
+    expect(rows()[1].textContent).toContain("未解析");
+    expect(rows()[0].classList.contains("selected")).toBe(true);
+
+    const cards = () => [...document.querySelectorAll<HTMLElement>(".guide-card")];
+    // Grouped by family: the patch-feature methods, then the CNN ones.
+    expect(cards().map((c) => c.querySelector(".method-name")?.textContent)).toEqual(["手法 padim_lite", "手法 pca_patch", "手法 patchcore_cnn"]);
+    expect(cards().map((c) => c.classList.contains("selected"))).toEqual([true, false, false]);
+
+    // A listed method that has no figures yet is analysed when its row is clicked.
+    rows()[2].click();
+    await settle();
+    expect(engine.analyzeAll).toHaveBeenLastCalledWith("pca_patch", DATASET.path, { size: 64, preprocess: "none", exclude: [] });
+    expect(rows().filter((r) => r.classList.contains("pending")).map((r) => r.cells[0].textContent)).toEqual(["手法 patchcore_cnn"]);
+    expect(cards().map((c) => c.classList.contains("selected"))).toEqual([false, true, false]);
+  });
+
+  it("lays the guide out by family, names the method in use on top and jumps to its card", async () => {
+    await startApp();
+    const guide = document.querySelector<HTMLElement>(".guide-body")!;
+    expect([...guide.querySelectorAll(".guide-group > h3")].map((x) => x.textContent)).toEqual(["パッチ特徴系", "CNN 特徴系"]);
+    expect(guide.querySelector(".guide-current")?.textContent).toContain("検査・スコア分析で選択中: 手法 padim_lite");
+    const card = guide.querySelector<HTMLElement>(".guide-card.selected")!;
+    expect(card.querySelector(".in-use")?.textContent).toBe("▶ 検査・スコア分析で選択中");
+    expect([...card.querySelectorAll("h4")].map((x) => x.textContent)).toEqual(["【概要】", "【アルゴリズム】", "【長所】", "【短所】"]);
+    expect(guide.querySelectorAll(".guide-card:not(.selected) .in-use")).toHaveLength(0);
+    // A few words on what each method is good for, under its name; none for a method that has no tag.
+    expect([...guide.querySelectorAll(".guide-card")].map((c) => c.querySelector(".method-tag")?.textContent ?? null)).toEqual([
+      "特徴 padim_lite",
+      "特徴 pca_patch",
+      null,
+    ]);
+
+    const scrolled = vi.fn();
+    card.scrollIntoView = scrolled;
+    await click("この手法の解説へ移動");
+    expect(scrolled).toHaveBeenCalled();
+  });
+
+  it("analyses the methods without figures when the comparison tab is opened, and again for another dataset", async () => {
+    const engine = await startApp();
+    const pending = () => document.querySelectorAll(".compare-table:not(.search-table) tbody tr.pending").length;
+    const analysed = () => engine.analyzeAll.mock.calls.map((c) => `${c[0]}@${c[1]}`);
+    expect(pending()).toBe(2);
+    expect(analysed()).toEqual([`padim_lite@${DATASET.path}`]); // nothing more until the tab is opened
+
+    document.querySelectorAll<HTMLButtonElement>(".main-tab")[1].click();
+    await settle();
+    expect(pending()).toBe(0);
+    expect(analysed().sort()).toEqual(METHODS.map((id) => `${id}@${DATASET.path}`).sort());
+
+    // Opening it again has nothing left to do.
+    document.querySelectorAll<HTMLButtonElement>(".main-tab")[0].click();
+    document.querySelectorAll<HTMLButtonElement>(".main-tab")[1].click();
+    await settle();
+    expect(analysed()).toHaveLength(METHODS.length);
+
+    // With the tab open, another dataset is compared as soon as it is shown.
+    await choose("データセット", OTHER.path);
+    expect(pending()).toBe(0);
+    expect(analysed().filter((c) => c.endsWith(`@${OTHER.path}`)).sort()).toEqual(METHODS.map((id) => `${id}@${OTHER.path}`).sort());
+  });
+
+  it("leaves the app's name to the window's title bar", async () => {
+    await startApp();
+    const header = document.querySelector(".app-header")!;
+    expect(header.textContent).not.toContain("Kizuki-Vision");
+    expect(header.querySelector("h1")?.textContent).toBe("外観検査・画像異常検知 PoC & 学習ツール");
+  });
+
   it("switches the language and remembers it", async () => {
     await startApp();
     await click("English");
     expect(localStorage.getItem("kizuki.lang")).toBe("en");
     expect(button("日本語")).toBeTruthy();
-    expect(document.querySelector(".method-name")?.textContent).toBe("Method padim_lite");
+    expect(document.querySelector(".guide-card.selected .method-name")?.textContent).toBe("Method padim_lite");
     await startApp();
-    expect(document.querySelector(".method-name")?.textContent).toBe("Method padim_lite");
+    expect(document.querySelector(".guide-card.selected .method-name")?.textContent).toBe("Method padim_lite");
   });
 
   it("shows the engine's error when starting or analysing fails", async () => {
@@ -748,7 +860,7 @@ describe("App around the analysis", () => {
     expect(rec.textContent).toContain("おすすめ: 手法 pca_patch");
     expect(rec.textContent).toContain("2.0 倍速い");
     await click("この手法にする");
-    expect(document.querySelector<HTMLInputElement>('.method input[value="pca_patch"]')!.checked).toBe(true);
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="手法"]')!.value).toBe("pca_patch");
     expect(engine.analyzeAll.mock.calls.filter((c) => c[0] === "pca_patch")).toHaveLength(1); // reused from the comparison
   });
 

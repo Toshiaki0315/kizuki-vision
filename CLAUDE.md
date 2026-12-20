@@ -10,7 +10,7 @@
 
 ## Rules
 1. One visual anomaly detection method per file in `methods/`, subclassing `VisualAnomalyDetectorBase` (`methods/base.py`).
-2. Keep bilingual (`ja` / `en`) `METADATA` (`name`, `summary`, `algorithm`, `pros`, `cons`, `default_params`) in every method.
+2. Keep bilingual (`ja` / `en`) `METADATA` (`name`, `tag`, `summary`, `algorithm`, `pros`, `cons`, `default_params`) in every method.
 3. Always return normalized anomaly score maps (`0.0` to `1.0`, higher = more anomalous).
 4. Never commit model weights (`*.pt`, `*.onnx`), secrets, or confidential factory images.
 5. Run `make test-py` (`.venv/bin/python -m pytest`) before updating `TASKS.md`.

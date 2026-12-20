@@ -10,7 +10,8 @@ export function appHeader(t: Tr, onToggleLang: () => void): HTMLElement {
   return h(
     "header",
     { class: "app-header" },
-    h("h1", {}, t("appTitle"), h("span", { class: "subtitle" }, ` | ${t("appSubtitle")}`)),
+    // The app's name is in the window's title bar; here only what the app is for.
+    h("h1", {}, h("span", { class: "subtitle" }, t("appSubtitle"))),
     h("button", { class: "lang", onclick: onToggleLang }, t("language")),
   );
 }

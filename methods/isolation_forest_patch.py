@@ -11,6 +11,8 @@ class IsolationForestPatchDetector(VisualAnomalyDetectorBase):
         category="ensemble",
         name_ja='Isolation Forest (画素)',
         name_en='Isolation Forest (Pixel)',
+        tag_ja="分布の仮定が不要",
+        tag_en="No distribution assumed",
         summary_ja='RGB特徴をIsolation Forestで孤立度評価し異常領域をスコア化。',
         summary_en='Scores pixel RGB vectors by Isolation Forest isolation depth.',
         algorithm_ja='正常画像からサンプリングした画素特徴で木構造アンサンブルを学習します。',

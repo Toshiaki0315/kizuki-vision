@@ -11,6 +11,8 @@ class SsimDiffDetector(VisualAnomalyDetectorBase):
         category="cv",
         name_ja='構造類似度差分 (SSIM)',
         name_en='SSIM Structural Diff',
+        tag_ja="構造の変化に強い",
+        tag_en="Good at structural changes",
         summary_ja='輝度・コントラスト・構造の差から欠陥を局所化する定番手法。',
         summary_en='Approximated local structural similarity difference map.',
         algorithm_ja='局所パッチ平均と分散を比較して構造差スコアマップを算出します。',

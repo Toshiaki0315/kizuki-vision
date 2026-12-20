@@ -220,12 +220,16 @@ class VisualMethodMetadata:
     cons_ja: List[str]
     cons_en: List[str]
     default_params: Dict[str, Any] = field(default_factory=dict)
+    # A few words on what the method is good for, shown under its name in the guide.
+    tag_ja: str = ""
+    tag_en: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
             "category": self.category,
             "name": {"ja": self.name_ja, "en": self.name_en},
+            "tag": {"ja": self.tag_ja, "en": self.tag_en},
             "summary": {"ja": self.summary_ja, "en": self.summary_en},
             "algorithm": {"ja": self.algorithm_ja, "en": self.algorithm_en},
             "pros": {"ja": self.pros_ja, "en": self.pros_en},

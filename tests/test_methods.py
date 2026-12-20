@@ -17,6 +17,12 @@ def test_metadata_bilingual():
         assert "ja" in m["summary"] and "en" in m["summary"]
 
 
+def test_every_method_has_a_short_bilingual_tag():
+    for m in list_method_metadata():
+        assert m["tag"]["ja"] and m["tag"]["en"], m["id"]
+        assert len(m["tag"]["ja"]) <= 14 and len(m["tag"]["en"]) <= 32, m["id"]
+
+
 @pytest.mark.parametrize("method_id", list(discover_methods().keys()))
 def test_visual_detector_smoke(method_id: str):
     rng = np.random.default_rng(42)

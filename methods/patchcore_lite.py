@@ -39,6 +39,8 @@ class PatchcoreLiteDetector(VisualAnomalyDetectorBase):
         category="memory",
         name_ja='PatchCore-Lite (メモリバンク)',
         name_en='PatchCore-Lite (Memory Bank)',
+        tag_ja="位置ズレに強い",
+        tag_en="Tolerates misalignment",
         summary_ja='正常パッチ特徴をメモリバンクに保存し、最近傍距離で欠陥を検出。',
         summary_en='Memory-bank patch nearest-neighbor anomaly detector (lightweight variant).',
         algorithm_ja='4x4 パッチ平均色ベクトルを保持し、各テストパッチから最近傍の正常パッチまでの距離を求めます。スコアは正常画像の生スコア分布 (中央値→0、99%点→1/headroom) で正規化します。',

@@ -11,6 +11,8 @@ class GmmColorDetector(VisualAnomalyDetectorBase):
         category="distribution",
         name_ja='GMM 色分布モデル',
         name_en='GMM Color Model',
+        tag_ja="多色ワーク向き",
+        tag_en="For multi-colour parts",
         summary_ja='混合ガウス分布で正常色の多峰性分布をモデル化する確率的手法。',
         summary_en='Models multi-modal normal color distribution using Gaussian Mixture Model.',
         algorithm_ja='正常画像のRGB値に対してGMMを学習し、負の対数尤度から異常スコアマップを作成します。スコアは正常画像の生スコア分布 (中央値→0、99%点→1/headroom) で正規化します。',

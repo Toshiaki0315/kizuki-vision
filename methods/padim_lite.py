@@ -11,6 +11,8 @@ class PadimLiteDetector(VisualAnomalyDetectorBase):
         category="distribution",
         name_ja='PaDiM-Lite (パッチ分布)',
         name_en='PaDiM-Lite (Patch Distribution)',
+        tag_ja="少ない画像で安定",
+        tag_en="Stable with few images",
         summary_ja='画像をパッチに分割し、各位置の特徴量分布（平均・分散）から異常度を算出。',
         summary_en='Lightweight PaDiM-style patch distribution anomaly localization.',
         algorithm_ja='各位置の RGB 値の平均・標準偏差を正常画像から学習し、チャネルごとに標準化した距離 (対角マハラノビス距離) を算出します。'

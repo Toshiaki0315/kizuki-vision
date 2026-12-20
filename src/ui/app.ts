@@ -13,6 +13,7 @@ import { readExclusions, writeExclusions } from "../lib/exclusions";
 import { inspectTraining } from "../lib/inspection";
 import { preprocessLabelKey, readPreprocess, writePreprocess } from "../lib/preprocess";
 import { localize, t, type Lang, type MessageKey } from "../lib/i18n";
+import { guideView } from "./guideView";
 import { maxMinArea, readResolution, RESOLUTIONS, scaleMinArea, writeResolution } from "../lib/resolution";
 import { ResultStore } from "../lib/results";
 import { Session, SessionCache, type ImageEvaluation } from "../lib/session";
@@ -50,7 +51,7 @@ interface Refs {
   listHead: HTMLElement;
   guide: HTMLElement;
   datasetInfo: HTMLElement;
-  methods: HTMLElement;
+  methods: HTMLSelectElement;
   compare: HTMLElement;
   views: { input: HTMLCanvasElement; heatmap: HTMLCanvasElement; detected: HTMLCanvasElement };
   viewTitle: HTMLElement;
@@ -64,6 +65,7 @@ interface Refs {
 }
 
 /** What the left list shows: the test images, the training-image check or the label check. */
+type MainTab = "inspect" | "compare" | "guide";
 type ListMode = "test" | "train" | "labels";
 
 export class App {
@@ -77,6 +79,7 @@ export class App {
   private imageIdx = 0;
   /** The left list shows the test images or the training images (to check the normal set). */
   private listMode: ListMode = "test";
+  private mainTab: MainTab = "inspect";
   /** Selected row of the label check (a test image index); null selects the most doubtful. */
   private labelSel: number | null = null;
   private readonly sessionCache = new SessionCache();
@@ -206,6 +209,7 @@ export class App {
       this.update();
       // The method just analysed joins the comparison table.
       this.renderCompare();
+      this.autoCompare();
     } catch (e) {
       if (token === this.token) this.setError(e);
     }
@@ -215,6 +219,15 @@ export class App {
     this.loading = null;
     this.error = this.t("engineError", { message: String(e) });
     this.refreshStatus();
+  }
+
+  /** With the comparison tab open, analyse the methods that have no figures yet for what is shown. */
+  private autoCompare() {
+    if (this.mainTab !== "compare" || !this.dataset || this.loading !== null) return;
+    if (this.compareProgress !== null || this.searchProgress !== null) return;
+    const { path } = this.dataset;
+    if (this.methods.every((m) => this.store.get(m.id, path, this.options))) return;
+    void this.compareAll();
   }
 
   private async compareAll(): Promise<void> {
@@ -505,7 +518,7 @@ export class App {
       guide: h("div", { class: "guide-body" }),
       datasetInfo: h("div", { class: "muted" }),
       compare: h("div", { class: "compare-body" }),
-      methods: h("div", { class: "method-list", role: "radiogroup" }),
+      methods: h("select", { "aria-label": this.t("method") }),
       views,
       viewTitle: h("h2", {}),
       histogram,
@@ -516,11 +529,34 @@ export class App {
       exportStatus: h("p", { class: "export-status" }),
       revealButton: h("button", { class: "small", onclick: () => void this.revealExport() }, this.t("exportReveal")),
     };
+    this.refs.methods.addEventListener("change", () => this.selectMethod(this.refs.methods.value));
     const exportImages = h("input", { type: "checkbox", checked: this.exportImages });
     exportImages.addEventListener("change", () => (this.exportImages = exportImages.checked));
 
     const view = (key: keyof typeof views, label: MessageKey) =>
       h("figure", { class: "view" }, views[key], h("figcaption", {}, this.t(label)));
+
+    // The main area shows one of these at a time; the tab stays when the screen is rebuilt.
+    const tabs: [MainTab, MessageKey][] = [["inspect", "inspectTab"], ["compare", "comparePanel"], ["guide", "guidePanel"]];
+    const pages: HTMLElement[] = [];
+    const page = (tab: MainTab, cls: string, ...children: Node[]) => {
+      const el = h("section", { class: `tab-page ${cls}`, role: "tabpanel", "data-tab": tab }, ...children);
+      pages.push(el);
+      return el;
+    };
+    const tabBar = h("div", { class: "main-tabs", role: "tablist" });
+    const showTab = (tab: MainTab) => {
+      this.mainTab = tab;
+      for (const b of tabBar.children) {
+        const active = (b as HTMLElement).dataset.tab === tab;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      }
+      for (const p of pages) p.hidden = p.dataset.tab !== tab;
+    };
+    tabBar.append(
+      ...tabs.map(([tab, label]) => h("button", { class: "main-tab", role: "tab", "data-tab": tab, onclick: () => (showTab(tab), this.autoCompare()) }, this.t(label))),
+    );
 
     this.host.replaceChildren(
       appHeader(this.t, () => this.toggleLang()),
@@ -538,49 +574,52 @@ export class App {
           this.preprocessField(),
           ...this.notices.map((n) => h("div", { class: "notice" }, n)),
           this.refs.datasetInfo,
-          h("h3", {}, this.t("method")),
-          this.refs.methods,
+          h("label", { class: "field" }, h("span", {}, this.t("method")), this.refs.methods),
           this.refs.listTabs,
           this.refs.listLegend,
           this.refs.listHead,
           this.refs.images,
         ),
         h(
-          "section",
-          { class: "panel center" },
-          this.refs.viewTitle,
-          h("div", { class: "views" }, view("input", "input"), view("heatmap", "heatmap"), view("detected", "detected")),
-          h("label", { class: "check" }, gtToggle, " ", this.t("groundTruth"), h("span", { class: "legend gt" }), h("span", { class: "legend box" }), this.t("detected")),
-          h("h3", {}, this.t("histogramTitle")),
-          this.refs.histogramHint,
-          this.refs.histogram,
-          this.refs.histogramLegend,
-          this.refs.overlay,
-        ),
-        h(
-          "section",
-          { class: "panel metrics-panel" },
-          h("h2", {}, this.t("metricsPanel")),
-          h("label", { class: "slider" }, h("span", {}, this.t("threshold")), this.refs.thresholdValue, threshold),
-          h("div", { class: "auto-row", title: this.t("autoThresholdHint") }, h("span", {}, `${this.t("autoThreshold")}: `), this.refs.autoValue, autoButton),
-          this.allowedFprField(),
-          h("label", { class: "slider" }, h("span", {}, this.t("minArea")), this.refs.minAreaValue, minArea),
-          h("hr", {}),
-          this.refs.metrics,
-          h("h3", {}, this.t("datasetSummary")),
-          this.refs.summary,
-          this.exportSection(exportImages),
-        ),
-        h("section", { class: "panel guide" }, h("h2", {}, this.t("guidePanel")), this.refs.guide),
-        h(
-          "section",
-          { class: "panel compare" },
-          h("h2", {}, this.t("comparePanel")),
-          h("p", { class: "hint" }, this.t("compareHint")),
-          this.refs.compare,
+          "div",
+          { class: "main" },
+          tabBar,
+          page(
+            "inspect",
+            "inspect-page",
+            h(
+              "section",
+              { class: "panel center" },
+              this.refs.viewTitle,
+              h("div", { class: "views" }, view("input", "input"), view("heatmap", "heatmap"), view("detected", "detected")),
+              h("label", { class: "check" }, gtToggle, " ", this.t("groundTruth"), h("span", { class: "legend gt" }), h("span", { class: "legend box" }), this.t("detected")),
+              h("h3", {}, this.t("histogramTitle")),
+              this.refs.histogramHint,
+              this.refs.histogram,
+              this.refs.histogramLegend,
+              this.refs.overlay,
+            ),
+            h(
+              "section",
+              { class: "panel metrics-panel" },
+              h("h2", {}, this.t("metricsPanel")),
+              h("label", { class: "slider" }, h("span", {}, this.t("threshold")), this.refs.thresholdValue, threshold),
+              h("div", { class: "auto-row", title: this.t("autoThresholdHint") }, h("span", {}, `${this.t("autoThreshold")}: `), this.refs.autoValue, autoButton),
+              this.allowedFprField(),
+              h("label", { class: "slider" }, h("span", {}, this.t("minArea")), this.refs.minAreaValue, minArea),
+              h("hr", {}),
+              this.refs.metrics,
+              h("h3", {}, this.t("datasetSummary")),
+              this.refs.summary,
+              this.exportSection(exportImages),
+            ),
+          ),
+          page("compare", "panel compare", h("p", { class: "hint" }, this.t("compareHint")), this.refs.compare),
+          page("guide", "panel guide", this.refs.guide),
         ),
       ),
     );
+    showTab(this.mainTab);
     this.renderDatasetInfo();
     this.renderMethods();
     this.renderGuide();
@@ -753,28 +792,15 @@ export class App {
   }
 
   private renderMethods() {
+    // One method is in use at a time: a drop-down list, like the dataset's.
     this.refs.methods.replaceChildren(
-      ...this.methods.map((m) => {
-        const input = h("input", { type: "radio", name: "method", value: m.id, checked: m.id === this.methodId });
-        input.addEventListener("change", () => this.selectMethod(m.id));
-        return h("label", { class: "method" }, input, h("span", {}, localize(m.name, this.lang)));
-      }),
+      ...this.methods.map((m) => h("option", { value: m.id, selected: m.id === this.methodId }, localize(m.name, this.lang))),
     );
+    this.refs.methods.value = this.methodId;
   }
 
   private renderGuide() {
-    const m = this.methods.find((x) => x.id === this.methodId);
-    if (!m) return this.refs.guide.replaceChildren();
-    const list = (items: string[]) => h("ul", {}, ...items.map((s) => h("li", {}, s)));
-    this.refs.guide.replaceChildren(
-      h("h3", { class: "method-name" }, localize(m.name, this.lang)),
-      h("p", {}, h("strong", {}, `${this.t("summary")}: `), localize(m.summary, this.lang)),
-      h("p", {}, h("strong", {}, `${this.t("algorithm")}: `), localize(m.algorithm, this.lang)),
-      h("div", { class: "pros-cons" },
-        h("div", {}, h("h4", { class: "pros" }, this.t("pros")), list(localize(m.pros, this.lang) ?? [])),
-        h("div", {}, h("h4", { class: "cons" }, this.t("cons")), list(localize(m.cons, this.lang) ?? [])),
-      ),
-    );
+    this.refs.guide.replaceChildren(...guideView(this.t, this.lang, this.methods, this.methodId));
   }
 
   // --- dynamic parts -----------------------------------------------------
@@ -821,7 +847,7 @@ export class App {
     r.overlay.textContent = this.loading ?? "";
     r.error.hidden = this.error === null;
     r.error.textContent = this.error ?? "";
-    for (const input of r.methods.querySelectorAll("input")) input.disabled = this.loading !== null;
+    r.methods.disabled = this.loading !== null || this.methods.length === 0;
     r.exportButton.disabled = this.exporting || this.loading !== null || !this.session;
     r.exportStatus.hidden = this.exportMessage === null;
     r.exportStatus.textContent = this.exportMessage?.text ?? "";
@@ -1101,14 +1127,13 @@ export class App {
       onCancelSearch: () => (this.cancelSearch(), this.renderCompare()),
     });
     const searched = this.searchView(name);
-    if (rows.length === 0) {
-      this.refs.compare.replaceChildren(controls, ...searched, h("p", { class: "muted" }, this.t("compareEmpty")));
-      return;
-    }
+    const analysed = new Set(rows.map((r) => r.method));
     this.refs.compare.replaceChildren(
       controls,
       ...searched,
-      ...recommendation(this.t, rows, missing, this.methodId, name, (m) => this.selectMethod(m)),
+      ...(rows.length === 0
+        ? [h("p", { class: "muted" }, this.t("compareEmpty"))]
+        : recommendation(this.t, rows, missing, this.methodId, name, (m) => this.selectMethod(m))),
       ...compareTable(
         this.t,
         rows,
@@ -1117,6 +1142,7 @@ export class App {
         name,
         (key) => ((this.compareSort = nextSort(this.compareSort, key)), this.renderCompare()),
         (m) => this.selectMethod(m),
+        this.methods.map((m) => m.id).filter((id) => !analysed.has(id)),
       ),
     );
   }

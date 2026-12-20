@@ -51,6 +51,8 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         category="deep",
         name_ja="PaDiM (CNN 特徴)",
         name_en="PaDiM (CNN features)",
+        tag_ja="高精度・CNN 特徴",
+        tag_en="High accuracy, CNN features",
         summary_ja="学習済み CNN (ResNet18) の中間特徴について、画像の位置ごとに正常品の多変量正規分布を作り、マハラノビス距離で欠陥を検出。",
         summary_en="Fits a multivariate Gaussian of pretrained CNN (ResNet18) features at every image position and scores the Mahalanobis distance.",
         algorithm_ja=(

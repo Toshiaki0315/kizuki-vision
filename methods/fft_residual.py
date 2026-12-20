@@ -11,6 +11,8 @@ class FftResidualDetector(VisualAnomalyDetectorBase):
         category="frequency",
         name_ja='FFT 周波数残差',
         name_en='FFT Spectral Residual',
+        tag_ja="周期模様向き",
+        tag_en="For periodic patterns",
         summary_ja='周波数領域で正常スペクトルとの差分を検出し、周期表面の欠陥を強調。',
         summary_en='Detects defects on periodic surfaces via FFT amplitude residual.',
         algorithm_ja='2次元FFTの振幅スペクトルと正常平均スペクトルの差分から異常マップを生成します。',

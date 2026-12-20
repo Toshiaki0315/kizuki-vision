@@ -11,6 +11,8 @@ class LocalVarianceDetector(VisualAnomalyDetectorBase):
         category="texture",
         name_ja='局所分散テクスチャ法',
         name_en='Local Variance Texture',
+        tag_ja="表面の荒れに強い",
+        tag_en="Good at surface roughness",
         summary_ja='平滑面とザラつき・クラックの分散差を捉えるテクスチャ異常検知。',
         summary_en='Flags abnormal local roughness or smoothness via neighborhood variance.',
         algorithm_ja='uniform_filter で局所分散を算出し、正常画像の平均分散マップと比較します。スコアは正常画像の生スコア分布 (中央値→0、99%点→1/headroom) で正規化します。',

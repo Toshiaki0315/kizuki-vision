@@ -11,6 +11,8 @@ class PcaPatchDetector(VisualAnomalyDetectorBase):
         category="linear",
         name_ja='PCA パッチ再構成',
         name_en='PCA Patch Reconstruction',
+        tag_ja="高速・軽量",
+        tag_en="Fast and light",
         summary_ja='正常画像のパッチを主成分分析で圧縮・復元し、復元誤差で異常を検知。',
         summary_en='Fits PCA on normal image patches and maps reconstruction error.',
         algorithm_ja='局所パッチの低次元表現を学習し、再現できない箇所を異常としてハイライトします。',

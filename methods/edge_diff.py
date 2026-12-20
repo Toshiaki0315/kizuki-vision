@@ -11,6 +11,8 @@ class EdgeDiffDetector(VisualAnomalyDetectorBase):
         category="cv",
         name_ja='エッジ差分法',
         name_en='Edge Gradient Diff',
+        tag_ja="キズ・ひびに敏感",
+        tag_en="Sensitive to scratches, cracks",
         summary_ja='輝度勾配（エッジ強度）の差分からキズ・クラック・バリを検出。',
         summary_en='Detects scratches, cracks, and burrs via gradient magnitude differences.',
         algorithm_ja='水平・垂直勾配の大きさを正常平均エッジマップと比較します。',

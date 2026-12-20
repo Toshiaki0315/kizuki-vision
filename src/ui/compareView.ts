@@ -195,7 +195,7 @@ const COLUMNS: [SortKey, MessageKey, (r: CompareRow) => string][] = [
   ["inferMs", "inferShort", (r) => fmt(r.inferMs, 1, " ms")],
 ];
 
-/** The table of every analysed method (sorted rows), and the note on the shaded ones. */
+/** The table of every method: the analysed ones (sorted rows), then `pending`, the ones with no figures yet. */
 export function compareTable(
   t: Tr,
   rows: CompareRow[],
@@ -204,6 +204,7 @@ export function compareTable(
   name: (id: string) => string,
   onSort: (key: SortKey) => void,
   onSelect: (method: string) => void,
+  pending: string[] = [],
 ): HTMLElement[] {
   const arrow = (key: SortKey) => (sort.key === key ? (sort.dir === "asc" ? " ▲" : " ▼") : "");
   const ties = indistinguishableFromBest(rows, sort.key);
@@ -236,6 +237,14 @@ export function compareTable(
             const ci = key === "accuracy" || key === "recall" || key === "fpr" ? r.ci[key] : null;
             return h("td", { class: "num" }, cell(r), ci ? h("span", { class: "ci" }, ciRange(ci)) : "");
           }),
+        ),
+      ),
+      ...pending.map((m) =>
+        h(
+          "tr",
+          { class: `pending${m === methodId ? " selected" : ""}`, onclick: () => onSelect(m) },
+          h("td", {}, name(m)),
+          h("td", { class: "muted", colspan: String(COLUMNS.length) }, t("compareNotAnalysed")),
         ),
       ),
     ),

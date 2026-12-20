@@ -11,6 +11,8 @@ class MahalanobisGlobalDetector(VisualAnomalyDetectorBase):
         category="statistical",
         name_ja='マハラノビス色距離',
         name_en='Global Mahalanobis Color',
+        tag_ja="高速・シンプル",
+        tag_en="Fast and simple",
         summary_ja='RGBチャネル間の相関を考慮して色異常を検出する古典的手法。',
         summary_en='Multivariate Mahalanobis distance across RGB color channels.',
         algorithm_ja='正常画像のRGB平均と共分散行列の逆行列を用い、全画素の距離を計算します。',

@@ -11,6 +11,8 @@ class PixelZscoreDetector(VisualAnomalyDetectorBase):
         category="statistical",
         name_ja='画素 Zスコア法',
         name_en='Pixel-wise Z-Score',
+        tag_ja="基本・解釈容易",
+        tag_en="Basic, easy to read",
         summary_ja='各画素の平均・標準偏差からの乖離で異常領域を可視化する基本手法。',
         summary_en='Baseline pixel-wise Z-score distance from normal reference mean.',
         algorithm_ja='正常画像の各画素ごとの平均・標準偏差を学習し、テスト画像の乖離を正規化します。'

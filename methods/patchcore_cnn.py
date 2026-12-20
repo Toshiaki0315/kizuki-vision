@@ -153,6 +153,8 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         category="deep",
         name_ja="PatchCore (CNN 特徴)",
         name_en="PatchCore (CNN features)",
+        tag_ja="高精度・位置ズレに強い",
+        tag_en="High accuracy, tolerates shifts",
         summary_ja="ImageNet で学習済みの CNN (ResNet18) の中間特徴をパッチ単位でメモリバンクに保存し、最近傍距離で欠陥を検出。",
         summary_en="Stores patch features from an ImageNet-pretrained CNN (ResNet18) in a memory bank and scores patches by nearest-neighbour distance.",
         algorithm_ja=(
