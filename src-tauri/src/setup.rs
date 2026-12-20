@@ -186,6 +186,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let python = root.join(".venv/bin/python");
         if !python.exists() {
+            // CI sets KIZUKI_REQUIRE_VENV so this test cannot pass by being skipped.
+            assert!(std::env::var_os("KIZUKI_REQUIRE_VENV").is_none(), "no .venv in the repository");
             eprintln!("skipped: no .venv in the repository");
             return;
         }

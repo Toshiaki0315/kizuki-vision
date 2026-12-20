@@ -329,6 +329,8 @@ mod tests {
     fn real_python_engine_answers_ping() {
         let config = EngineConfig::resolve(None, None);
         if !config.program.ends_with(".venv/bin/python") {
+            // CI sets KIZUKI_REQUIRE_VENV so this test cannot pass by being skipped.
+            assert!(std::env::var_os("KIZUKI_REQUIRE_VENV").is_none(), "no .venv in the repository");
             eprintln!("skipped: no .venv in the repository");
             return;
         }
