@@ -69,7 +69,11 @@ impl Exports {
         }
         check_name(name)?;
         for n in 1..=MAX_SUFFIX {
-            let candidate = if n == 1 { dir.join(name) } else { dir.join(format!("{name}-{n}")) };
+            let candidate = if n == 1 {
+                dir.join(name)
+            } else {
+                dir.join(format!("{name}-{n}"))
+            };
             match fs::create_dir(&candidate) {
                 Ok(()) => {
                     self.folders.lock().unwrap().insert(candidate.clone());
@@ -79,7 +83,10 @@ impl Exports {
                 Err(e) => return Err(format!("cannot create {}: {e}", candidate.display())),
             }
         }
-        Err(format!("no free folder name for {name:?} in {}", dir.display()))
+        Err(format!(
+            "no free folder name for {name:?} in {}",
+            dir.display()
+        ))
     }
 
     /// Write new files into a folder made by [`Exports::create`]; returns how many were written.
@@ -103,14 +110,16 @@ impl Exports {
         }
         for (target, bytes) in &planned {
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
             }
             let mut out = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(target)
                 .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-            out.write_all(bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+            out.write_all(bytes)
+                .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         }
         Ok(planned.len())
     }
@@ -157,7 +166,11 @@ mod tests {
     }
 
     fn text(path: &str, t: &str) -> ExportFile {
-        ExportFile { path: path.into(), text: Some(t.into()), base64: None }
+        ExportFile {
+            path: path.into(),
+            text: Some(t.into()),
+            base64: None,
+        }
     }
 
     #[test]
@@ -166,12 +179,29 @@ mod tests {
         let ex = Exports::default();
         let folder = ex.create(&dir, "基板配線_m_20261220-120000").unwrap();
         assert_eq!(folder, dir.join("基板配線_m_20261220-120000"));
-        let png = ExportFile { path: "images/001_a.png".into(), text: None, base64: Some("AAEC/w==".into()) };
-        assert_eq!(ex.write(&folder, &[text("images.csv", "\u{feff}a,b\r\n"), png]).unwrap(), 2);
-        assert_eq!(fs::read_to_string(folder.join("images.csv")).unwrap(), "\u{feff}a,b\r\n");
-        assert_eq!(fs::read(folder.join("images/001_a.png")).unwrap(), vec![0, 1, 2, 255]);
+        let png = ExportFile {
+            path: "images/001_a.png".into(),
+            text: None,
+            base64: Some("AAEC/w==".into()),
+        };
+        assert_eq!(
+            ex.write(&folder, &[text("images.csv", "\u{feff}a,b\r\n"), png])
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("images.csv")).unwrap(),
+            "\u{feff}a,b\r\n"
+        );
+        assert_eq!(
+            fs::read(folder.join("images/001_a.png")).unwrap(),
+            vec![0, 1, 2, 255]
+        );
         // Later batches go into the same folder.
-        assert_eq!(ex.write(&folder, &[text("images/002_b.png", "x")]).unwrap(), 1);
+        assert_eq!(
+            ex.write(&folder, &[text("images/002_b.png", "x")]).unwrap(),
+            1
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -215,10 +245,22 @@ mod tests {
         let dir = scratch();
         let ex = Exports::default();
         let folder = ex.create(&dir, "run").unwrap();
-        for bad in ["../x.csv", "/etc/x", "a/../../x", "./x", "a/b/c.png", "", "images/", ".x"] {
+        for bad in [
+            "../x.csv",
+            "/etc/x",
+            "a/../../x",
+            "./x",
+            "a/b/c.png",
+            "",
+            "images/",
+            ".x",
+        ] {
             let files = [text("ok.csv", "x"), text(bad, "x")];
             assert!(ex.write(&folder, &files).is_err(), "{bad:?}");
-            assert!(!folder.join("ok.csv").exists(), "{bad:?} must write nothing");
+            assert!(
+                !folder.join("ok.csv").exists(),
+                "{bad:?} must write nothing"
+            );
         }
         assert!(!dir.join("x.csv").exists());
         fs::remove_dir_all(dir).unwrap();
@@ -240,9 +282,21 @@ mod tests {
         let dir = scratch();
         let ex = Exports::default();
         let folder = ex.create(&dir, "run").unwrap();
-        let none = ExportFile { path: "a".into(), text: None, base64: None };
-        let both = ExportFile { path: "b".into(), text: Some("x".into()), base64: Some("eA==".into()) };
-        let bad = ExportFile { path: "c".into(), text: None, base64: Some("not base64!".into()) };
+        let none = ExportFile {
+            path: "a".into(),
+            text: None,
+            base64: None,
+        };
+        let both = ExportFile {
+            path: "b".into(),
+            text: Some("x".into()),
+            base64: Some("eA==".into()),
+        };
+        let bad = ExportFile {
+            path: "c".into(),
+            text: None,
+            base64: Some("not base64!".into()),
+        };
         for f in [none, both, bad] {
             assert!(ex.write(&folder, &[f]).is_err());
         }
@@ -265,8 +319,10 @@ mod tests {
 
     #[test]
     fn reads_files_from_the_gui_json() {
-        let files: Vec<ExportFile> =
-            serde_json::from_str(r#"[{"path": "a.csv", "text": "x"}, {"path": "b.png", "base64": "eA=="}]"#).unwrap();
+        let files: Vec<ExportFile> = serde_json::from_str(
+            r#"[{"path": "a.csv", "text": "x"}, {"path": "b.png", "base64": "eA=="}]"#,
+        )
+        .unwrap();
         assert_eq!(files[0].text.as_deref(), Some("x"));
         assert_eq!(files[1].base64.as_deref(), Some("eA=="));
     }

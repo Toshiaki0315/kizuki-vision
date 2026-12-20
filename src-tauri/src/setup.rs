@@ -87,12 +87,17 @@ pub fn check_with(program: &Path, args: &[&str], root: &Path) -> EnvStatus {
         }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = stdout.lines().rev().find_map(|line| serde_json::from_str::<CheckOutput>(line).ok());
+    let parsed = stdout
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<CheckOutput>(line).ok());
     let Some(check) = parsed else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let text = format!("{}{}", stderr.trim(), stdout.trim());
         let start = text.len().saturating_sub(DETAIL_LIMIT);
-        let start = (start..=text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
+        let start = (start..=text.len())
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(text.len());
         status.problem = Some(Problem::CheckFailed);
         status.detail = text[start..].to_string();
         return status;
@@ -123,7 +128,9 @@ mod tests {
 
     #[test]
     fn ready_when_the_check_passes() {
-        let s = sh(r#"echo '{"ok": true, "python": "3.13.2", "min_python": "3.10", "python_too_old": false, "missing": []}'"#);
+        let s = sh(
+            r#"echo '{"ok": true, "python": "3.13.2", "min_python": "3.10", "python_too_old": false, "missing": []}'"#,
+        );
         assert!(s.ready, "{s:?}");
         assert_eq!(s.problem, None);
         assert_eq!(s.python_version.as_deref(), Some("3.13.2"));
@@ -131,7 +138,11 @@ mod tests {
 
     #[test]
     fn missing_interpreter_is_no_python() {
-        let s = check_with(Path::new("/no/such/.venv/bin/python"), &["-m", "x"], &std::env::temp_dir());
+        let s = check_with(
+            Path::new("/no/such/.venv/bin/python"),
+            &["-m", "x"],
+            &std::env::temp_dir(),
+        );
         assert!(!s.ready);
         assert_eq!(s.problem, Some(Problem::NoPython));
         assert_eq!(s.python, "/no/such/.venv/bin/python");
@@ -139,14 +150,18 @@ mod tests {
 
     #[test]
     fn missing_packages_are_listed() {
-        let s = sh(r#"echo '{"ok": false, "python": "3.12.1", "min_python": "3.10", "python_too_old": false, "missing": ["numpy", "pillow"]}'; exit 1"#);
+        let s = sh(
+            r#"echo '{"ok": false, "python": "3.12.1", "min_python": "3.10", "python_too_old": false, "missing": ["numpy", "pillow"]}'; exit 1"#,
+        );
         assert_eq!(s.problem, Some(Problem::MissingPackages));
         assert_eq!(s.missing, vec!["numpy", "pillow"]);
     }
 
     #[test]
     fn old_python_is_reported_before_missing_packages() {
-        let s = sh(r#"echo '{"ok": false, "python": "3.9.6", "min_python": "3.10", "python_too_old": true, "missing": ["numpy"]}'; exit 1"#);
+        let s = sh(
+            r#"echo '{"ok": false, "python": "3.9.6", "min_python": "3.10", "python_too_old": true, "missing": ["numpy"]}'; exit 1"#,
+        );
         assert_eq!(s.problem, Some(Problem::PythonTooOld));
         assert_eq!(s.python_version.as_deref(), Some("3.9.6"));
         assert_eq!(s.min_python.as_deref(), Some("3.10"));
@@ -161,14 +176,26 @@ mod tests {
 
     #[test]
     fn setup_command_quotes_the_script_path() {
-        assert_eq!(setup_command(Path::new("/Users/a b/kizuki")), "bash '/Users/a b/kizuki/scripts/setup_python.sh'");
-        assert_eq!(setup_command(Path::new("/x/it's")), r#"bash '/x/it'\''s/scripts/setup_python.sh'"#);
-        assert!(sh("exit 1").setup_command.ends_with("/scripts/setup_python.sh'"));
+        assert_eq!(
+            setup_command(Path::new("/Users/a b/kizuki")),
+            "bash '/Users/a b/kizuki/scripts/setup_python.sh'"
+        );
+        assert_eq!(
+            setup_command(Path::new("/x/it's")),
+            r#"bash '/x/it'\''s/scripts/setup_python.sh'"#
+        );
+        assert!(sh("exit 1")
+            .setup_command
+            .ends_with("/scripts/setup_python.sh'"));
     }
 
     #[test]
     fn missing_project_folder_is_check_failed() {
-        let s = check_with(Path::new("/bin/sh"), &["-c", "exit 0"], Path::new("/no/such/project"));
+        let s = check_with(
+            Path::new("/bin/sh"),
+            &["-c", "exit 0"],
+            Path::new("/no/such/project"),
+        );
         assert_eq!(s.problem, Some(Problem::CheckFailed));
         assert!(s.detail.contains("/no/such/project"));
     }
@@ -187,7 +214,10 @@ mod tests {
         let python = root.join(".venv/bin/python");
         if !python.exists() {
             // CI sets KIZUKI_REQUIRE_VENV so this test cannot pass by being skipped.
-            assert!(std::env::var_os("KIZUKI_REQUIRE_VENV").is_none(), "no .venv in the repository");
+            assert!(
+                std::env::var_os("KIZUKI_REQUIRE_VENV").is_none(),
+                "no .venv in the repository"
+            );
             eprintln!("skipped: no .venv in the repository");
             return;
         }

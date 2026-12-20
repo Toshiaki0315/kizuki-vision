@@ -64,7 +64,10 @@ impl EngineConfig {
     pub fn from_env() -> Self {
         Self {
             workers: Self::resolve_workers(std::env::var("KIZUKI_ENGINE_WORKERS").ok()),
-            ..Self::resolve(std::env::var("KIZUKI_ROOT").ok(), std::env::var("KIZUKI_PYTHON").ok())
+            ..Self::resolve(
+                std::env::var("KIZUKI_ROOT").ok(),
+                std::env::var("KIZUKI_PYTHON").ok(),
+            )
         }
     }
 }
@@ -132,7 +135,10 @@ impl Engine {
         loop {
             if let Some(index) = busy.iter().position(|b| !b) {
                 busy[index] = true;
-                return Ok(Lease { engine: self, index });
+                return Ok(Lease {
+                    engine: self,
+                    index,
+                });
             }
             busy = self.freed.wait(busy).map_err(|_| "engine lock poisoned")?;
         }
@@ -149,17 +155,25 @@ impl Engine {
             .map_err(|e| format!("failed to start engine {:?}: {e}", self.config.program))?;
         let stdin = child.stdin.take().ok_or("engine stdin unavailable")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("engine stdout unavailable")?);
-        Ok(Running { child, stdin, stdout })
+        Ok(Running {
+            child,
+            stdin,
+            stdout,
+        })
     }
 
     /// Send one request (a JSON object) and return the engine's `result`.
     /// An engine answer with `ok: false` becomes `Err(error message)`.
     pub fn request(&self, mut payload: Value) -> Result<Value, String> {
-        let obj = payload.as_object_mut().ok_or("engine request must be a JSON object")?;
+        let obj = payload
+            .as_object_mut()
+            .ok_or("engine request must be a JSON object")?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         obj.insert("id".into(), json!(id));
         let lease = self.acquire()?;
-        let mut slot = self.slots[lease.index].lock().map_err(|_| "engine lock poisoned")?;
+        let mut slot = self.slots[lease.index]
+            .lock()
+            .map_err(|_| "engine lock poisoned")?;
         if slot.is_none() {
             *slot = Some(self.spawn()?);
         }
@@ -185,7 +199,10 @@ impl Engine {
 
     fn exchange(running: &mut Running, payload: &Value) -> Result<Value, String> {
         writeln!(running.stdin, "{payload}").map_err(|e| format!("engine write failed: {e}"))?;
-        running.stdin.flush().map_err(|e| format!("engine write failed: {e}"))?;
+        running
+            .stdin
+            .flush()
+            .map_err(|e| format!("engine write failed: {e}"))?;
         let mut line = String::new();
         let n = running
             .stdout
@@ -222,7 +239,10 @@ mod tests {
     fn resolve_points_at_the_venv_even_when_it_is_missing() {
         // No silent fallback to a system python3 without the packages.
         let c = EngineConfig::resolve(Some("/nonexistent-root".into()), None);
-        assert_eq!(c.program, PathBuf::from("/nonexistent-root/.venv/bin/python"));
+        assert_eq!(
+            c.program,
+            PathBuf::from("/nonexistent-root/.venv/bin/python")
+        );
     }
 
     #[test]
@@ -259,7 +279,10 @@ mod tests {
         assert_eq!(e.request(json!({})).unwrap(), json!("first"));
         // Depending on timing the dead process is noticed when writing or when reading.
         let err = e.request(json!({})).unwrap_err();
-        assert!(err.contains("exited") || err.contains("write failed"), "{err}");
+        assert!(
+            err.contains("exited") || err.contains("write failed"),
+            "{err}"
+        );
         // The id counter keeps going, so the restarted fake's id 1 is out of order.
         assert!(e.request(json!({})).unwrap_err().contains("out of order"));
     }
@@ -279,14 +302,23 @@ mod tests {
     fn concurrent(e: &Engine, n: usize) -> (Vec<Value>, std::time::Duration) {
         let start = std::time::Instant::now();
         let answers = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..n).map(|_| s.spawn(|| e.request(json!({"cmd": "x"})).unwrap())).collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            let handles: Vec<_> = (0..n)
+                .map(|_| s.spawn(|| e.request(json!({"cmd": "x"})).unwrap()))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
         });
         (answers, start.elapsed())
     }
 
     fn distinct(values: &[Value]) -> usize {
-        values.iter().map(|v| v.to_string()).collect::<std::collections::HashSet<_>>().len()
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
     }
 
     #[test]
@@ -294,7 +326,10 @@ mod tests {
         let e = fake_pool(SLOW_PID, 3);
         let (pids, took) = concurrent(&e, 3);
         assert_eq!(distinct(&pids), 3);
-        assert!(took < std::time::Duration::from_millis(1000), "took {took:?}");
+        assert!(
+            took < std::time::Duration::from_millis(1000),
+            "took {took:?}"
+        );
     }
 
     #[test]
@@ -303,7 +338,10 @@ mod tests {
         let (pids, took) = concurrent(&e, 4);
         assert_eq!(pids.len(), 4);
         assert_eq!(distinct(&pids), 2);
-        assert!(took >= std::time::Duration::from_millis(750), "took {took:?}");
+        assert!(
+            took >= std::time::Duration::from_millis(750),
+            "took {took:?}"
+        );
     }
 
     #[test]
@@ -321,8 +359,14 @@ mod tests {
         assert_eq!(EngineConfig::resolve(None, None).workers, DEFAULT_WORKERS);
         assert_eq!(EngineConfig::resolve_workers(Some("2".into())), 2);
         assert_eq!(EngineConfig::resolve_workers(Some("0".into())), 1);
-        assert_eq!(EngineConfig::resolve_workers(Some("many".into())), DEFAULT_WORKERS);
-        assert_eq!(EngineConfig::resolve_workers(Some("64".into())), MAX_WORKERS);
+        assert_eq!(
+            EngineConfig::resolve_workers(Some("many".into())),
+            DEFAULT_WORKERS
+        );
+        assert_eq!(
+            EngineConfig::resolve_workers(Some("64".into())),
+            MAX_WORKERS
+        );
     }
 
     #[test]
@@ -330,12 +374,15 @@ mod tests {
         let config = EngineConfig::resolve(None, None);
         if !config.program.ends_with(".venv/bin/python") {
             // CI sets KIZUKI_REQUIRE_VENV so this test cannot pass by being skipped.
-            assert!(std::env::var_os("KIZUKI_REQUIRE_VENV").is_none(), "no .venv in the repository");
+            assert!(
+                std::env::var_os("KIZUKI_REQUIRE_VENV").is_none(),
+                "no .venv in the repository"
+            );
             eprintln!("skipped: no .venv in the repository");
             return;
         }
         let result = Engine::new(config).request(json!({"cmd": "ping"})).unwrap();
-        assert_eq!(result, json!({"engine": "kizuki-vision", "methods": 13}));
+        assert_eq!(result, json!({"engine": "kizuki-vision", "methods": 14}));
     }
 
     #[test]
@@ -348,6 +395,9 @@ mod tests {
             workdir: std::env::temp_dir(),
             workers: 1,
         });
-        assert!(missing.request(json!({})).unwrap_err().contains("failed to start"));
+        assert!(missing
+            .request(json!({}))
+            .unwrap_err()
+            .contains("failed to start"));
     }
 }

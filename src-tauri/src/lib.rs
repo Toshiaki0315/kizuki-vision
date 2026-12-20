@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use engine::{Engine, EngineConfig};
 use export::{ExportFile, Exports};
-use setup::EnvStatus;
 use serde_json::Value;
+use setup::EnvStatus;
 
 #[tauri::command]
 fn health_check() -> &'static str {
@@ -17,7 +17,10 @@ fn health_check() -> &'static str {
 /// Forward one request to the Python engine. The (blocking) exchange runs on a
 /// blocking thread, so a long fit neither blocks the UI nor other requests.
 #[tauri::command]
-async fn engine_request(engine: tauri::State<'_, Arc<Engine>>, payload: Value) -> Result<Value, String> {
+async fn engine_request(
+    engine: tauri::State<'_, Arc<Engine>>,
+    payload: Value,
+) -> Result<Value, String> {
     let engine = Arc::clone(engine.inner());
     tauri::async_runtime::spawn_blocking(move || engine.request(payload))
         .await
@@ -50,7 +53,11 @@ fn engine_workers(engine: tauri::State<'_, Arc<Engine>>) -> usize {
 
 /// Make a new export folder `<dir>/<name>` (suffixed when taken); returns its path.
 #[tauri::command]
-fn export_create(exports: tauri::State<'_, Exports>, dir: String, name: String) -> Result<String, String> {
+fn export_create(
+    exports: tauri::State<'_, Exports>,
+    dir: String,
+    name: String,
+) -> Result<String, String> {
     exports
         .create(std::path::Path::new(&dir), &name)
         .map(|p| p.to_string_lossy().into_owned())

@@ -36,7 +36,7 @@ jobs:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -44,6 +44,8 @@ jobs:
         with:
           path: ~/.cache/torch/hub/checkpoints
           key: resnet18-f37072fd
+      - run: cargo fmt --check
+        working-directory: src-tauri
       # The same script users run: builds .venv, installs the packages and the CNN weights.
       - run: bash scripts/setup_python.sh
         env:
