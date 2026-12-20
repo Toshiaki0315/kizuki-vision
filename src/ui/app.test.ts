@@ -401,7 +401,10 @@ describe("App", () => {
     engine.exportDiscard.mockResolvedValueOnce(false);
     engine.exportWrite.mockRejectedValueOnce("disk full");
     await click("フォルダを選んで書き出す");
-    expect(document.body.textContent).toContain(`削除できませんでした (書き出し以外のファイルがあるため): ${folder}`);
+    // The folder name has the time in it: this export's own folder, not the first one's.
+    const kept = await engine.exportCreate.mock.results.at(-1)!.value;
+    expect(engine.exportDiscard).toHaveBeenLastCalledWith(kept);
+    expect(document.body.textContent).toContain(`削除できませんでした (書き出し以外のファイルがあるため): ${kept}`);
 
     // No folder made: nothing to remove.
     engine.exportDiscard.mockClear();
