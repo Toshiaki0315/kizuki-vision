@@ -126,5 +126,7 @@
   "exportProgress": "書き出し中 {done}/{total}",
   "exportDone": "書き出しました: {path}",
   "exportFailed": "書き出しに失敗しました: {error}",
-  "exportCaption": "{image}   判定 {verdict} / 正解 {expected}   スコア {score}   ({method}、閾値 {threshold})"
+  "exportCaption": "{image}   判定 {verdict} / 正解 {expected}   スコア {score}   ({method}、閾値 {threshold})",
+  "exportReveal": "Finder で表示",
+  "exportRevealFailed": "Finder で表示できませんでした: {error}"
 }

@@ -126,5 +126,7 @@
   "exportProgress": "Exporting {done}/{total}",
   "exportDone": "Exported to {path}",
   "exportFailed": "Export failed: {error}",
-  "exportCaption": "{image}   verdict {verdict} / expected {expected}   score {score}   ({method}, threshold {threshold})"
+  "exportCaption": "{image}   verdict {verdict} / expected {expected}   score {score}   ({method}, threshold {threshold})",
+  "exportReveal": "Show in Finder",
+  "exportRevealFailed": "Could not show it in Finder: {error}"
 }

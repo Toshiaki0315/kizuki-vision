@@ -139,6 +139,10 @@ export function createEngine(invoke: InvokeFn) {
     exportCreate: (dir: string, name: string) => invoke("export_create", { dir, name }) as Promise<string>,
     /** Write new files into a folder made by `exportCreate`; never overwrites. */
     exportWrite: (folder: string, files: ExportFile[]) => invoke("export_write", { folder, files }) as Promise<number>,
+    /** Show a folder made by `exportCreate` in Finder. */
+    exportReveal: async (folder: string): Promise<void> => {
+      await invoke("export_reveal", { folder });
+    },
     listMethods: () => request<MethodInfo[]>({ cmd: "list_methods" }),
     listDatasets: (root: string) => request<DatasetInfo[]>({ cmd: "list_datasets", root }),
     openFolder: (path: string) => request<DatasetInfo[]>({ cmd: "open_folder", path }),

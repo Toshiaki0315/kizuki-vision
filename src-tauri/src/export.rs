@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 
 use base64::Engine as _;
@@ -112,6 +113,28 @@ impl Exports {
             out.write_all(bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         }
         Ok(planned.len())
+    }
+
+    /// `open -R <folder>`: shows a folder made by [`Exports::create`] selected in Finder.
+    pub fn reveal_command(&self, folder: &Path) -> Result<Command, String> {
+        if !self.folders.lock().unwrap().contains(folder) {
+            return Err(format!("not an export folder: {}", folder.display()));
+        }
+        let mut cmd = Command::new("/usr/bin/open");
+        cmd.arg("-R").arg(folder);
+        Ok(cmd)
+    }
+
+    pub fn reveal(&self, folder: &Path) -> Result<(), String> {
+        let status = self
+            .reveal_command(folder)?
+            .status()
+            .map_err(|e| format!("cannot open Finder: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("cannot open Finder: {status}"))
+        }
     }
 }
 
@@ -223,6 +246,20 @@ mod tests {
         for f in [none, both, bad] {
             assert!(ex.write(&folder, &[f]).is_err());
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reveals_only_its_own_folders_in_finder() {
+        let dir = scratch();
+        let ex = Exports::default();
+        let folder = ex.create(&dir, "run").unwrap();
+        let cmd = ex.reveal_command(&folder).unwrap();
+        assert_eq!(cmd.get_program(), "/usr/bin/open");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new("-R"), folder.as_os_str()]);
+        assert!(ex.reveal_command(&dir).is_err());
+        assert!(ex.reveal_command(Path::new("/Applications")).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

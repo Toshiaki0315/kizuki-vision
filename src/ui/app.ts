@@ -43,6 +43,7 @@ interface Refs {
   error: HTMLElement;
   exportButton: HTMLButtonElement;
   exportStatus: HTMLElement;
+  revealButton: HTMLButtonElement;
 }
 
 export class App {
@@ -78,6 +79,8 @@ export class App {
   private exporting = false;
   /** Last export message and whether it is an error. */
   private exportMessage: { text: string; error: boolean } | null = null;
+  /** Folder of the last finished export, for "Show in Finder". */
+  private exportFolder: string | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -247,6 +250,7 @@ export class App {
     const dir = await this.pickFolder();
     if (!dir) return;
     this.exporting = true;
+    this.exportFolder = null;
     const at = new Date();
     const tr = (k: MessageKey) => this.t(k);
     const methodName = (id: string) => {
@@ -313,10 +317,21 @@ export class App {
         progress(Math.min(total, start + EXPORT_BATCH));
       }
       this.exportMessage = { text: this.t("exportDone", { path: folder }), error: false };
+      this.exportFolder = folder;
     } catch (e) {
       this.exportMessage = { text: this.t("exportFailed", { error: String(e) }), error: true };
     } finally {
       this.exporting = false;
+      this.refreshStatus();
+    }
+  }
+
+  private async revealExport(): Promise<void> {
+    if (!this.exportFolder) return;
+    try {
+      await this.engine.exportReveal(this.exportFolder);
+    } catch (e) {
+      this.exportMessage = { text: this.t("exportRevealFailed", { error: String(e) }), error: true };
       this.refreshStatus();
     }
   }
@@ -378,6 +393,7 @@ export class App {
       error: h("div", { class: "error", hidden: true }),
       exportButton: h("button", { class: "action", onclick: () => void this.exportResults() }, this.t("exportRun")),
       exportStatus: h("p", { class: "export-status" }),
+      revealButton: h("button", { class: "small", onclick: () => void this.revealExport() }, this.t("exportReveal")),
     };
     const exportImages = h("input", { type: "checkbox", checked: this.exportImages });
     exportImages.addEventListener("change", () => (this.exportImages = exportImages.checked));
@@ -466,7 +482,7 @@ export class App {
           h("h3", {}, this.t("exportPanel")),
           h("p", { class: "hint" }, this.t("exportHint")),
           h("label", { class: "check" }, exportImages, " ", this.t("exportWithImages")),
-          h("div", { class: "export-actions" }, this.refs.exportButton),
+          h("div", { class: "export-actions" }, this.refs.exportButton, this.refs.revealButton),
           this.refs.exportStatus,
         ),
         h("section", { class: "panel guide" }, h("h2", {}, this.t("guidePanel")), this.refs.guide),
@@ -698,6 +714,7 @@ export class App {
     r.exportStatus.hidden = this.exportMessage === null;
     r.exportStatus.textContent = this.exportMessage?.text ?? "";
     r.exportStatus.classList.toggle("error-text", this.exportMessage?.error ?? false);
+    r.revealButton.hidden = this.exportFolder === null || this.exporting;
   }
 
   private update() {

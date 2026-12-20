@@ -66,6 +66,12 @@ async fn export_write(
     exports.write(std::path::Path::new(&folder), &files)
 }
 
+/// Show a folder made by `export_create` in Finder.
+#[tauri::command]
+async fn export_reveal(exports: tauri::State<'_, Exports>, folder: String) -> Result<(), String> {
+    exports.reveal(std::path::Path::new(&folder))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -79,7 +85,8 @@ pub fn run() {
             project_root,
             engine_workers,
             export_create,
-            export_write
+            export_write,
+            export_reveal
         ])
         .run(tauri::generate_context!())
         .expect("error while running Kizuki-Vision");

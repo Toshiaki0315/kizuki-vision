@@ -91,6 +91,12 @@ describe("export", () => {
     expect(invoke).toHaveBeenCalledWith("export_write", { folder: "/out/run", files });
   });
 
+  it("shows the export folder in Finder", async () => {
+    const invoke = vi.fn().mockResolvedValue(null);
+    await createEngine(invoke).exportReveal("/out/run");
+    expect(invoke).toHaveBeenCalledWith("export_reveal", { folder: "/out/run" });
+  });
+
   it("passes errors on", async () => {
     await expect(createEngine(vi.fn().mockRejectedValue("not a folder")).exportCreate("/x", "r")).rejects.toBe("not a folder");
   });
