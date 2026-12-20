@@ -46,6 +46,7 @@ describe("compareRow", () => {
       method: "good",
       autoThreshold: 0.300001,
       imageAuroc: 1,
+      pixelAuroc: null,
       accuracy: 2 / 3,
       recall: 1,
       fpr: 0.5,
@@ -63,6 +64,12 @@ describe("compareRow", () => {
   it("ranks by max score for image AUROC", () => {
     expect(compareRow(result("weak", 0.4), 2).imageAuroc).toBe(0.5);
   });
+
+  it("takes pixel AUROC from the engine (threshold free, so min area does not matter)", () => {
+    const r = { ...result("good", 0.9), pixel_auroc: 0.8765 };
+    expect(compareRow(r, 2).pixelAuroc).toBe(0.8765);
+    expect(compareRow(r, 5).pixelAuroc).toBe(0.8765);
+  });
 });
 
 describe("sortRows", () => {
@@ -70,6 +77,7 @@ describe("sortRows", () => {
     method,
     autoThreshold: 0.5,
     imageAuroc,
+    pixelAuroc: null,
     accuracy: 0.5,
     recall: 0.5,
     fpr,

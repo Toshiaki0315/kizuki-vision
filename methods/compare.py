@@ -17,7 +17,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -35,12 +35,49 @@ def expected_label(filename: str) -> Optional[str]:
 
 
 def auroc(labels: Sequence[int], scores: Sequence[float]) -> Optional[float]:
-    """Area under the ROC curve (ties count half); ``None`` if only one class is present."""
-    y = np.asarray(labels, dtype=bool)
+    """Area under the ROC curve (ties count half); ``None`` if only one class is present.
+
+    Equal to ``sklearn.metrics.roc_auc_score`` but sorts only the negatives and
+    binary-searches the positives, which is several times faster for pixel AUROC
+    (millions of pixels, few defect pixels).
+    """
+    y = np.asarray(labels, dtype=bool).ravel()
     if y.all() or not y.any():
         return None
-    from sklearn.metrics import roc_auc_score
-    return round(float(roc_auc_score(y, np.asarray(scores, dtype=float))), 4)
+    s = np.asarray(scores, dtype=float).ravel()
+    neg = np.sort(s[~y])
+    pos = s[y]
+    below = np.searchsorted(neg, pos, side="left")
+    tied = np.searchsorted(neg, pos, side="right") - below
+    wins = below.sum(dtype=np.float64) + 0.5 * tied.sum(dtype=np.float64)
+    return round(float(wins / (len(pos) * len(neg))), 4)
+
+
+def pixel_auroc(
+    items: Iterable[Tuple[str, np.ndarray]], masks: Dict[str, np.ndarray],
+) -> Optional[float]:
+    """Pixel AUROC of ``(image name, anomaly map)`` pairs against ground-truth masks.
+
+    OK images count with their mask, or as all normal without one; NG images
+    count only with a mask; unlabeled images are left out. ``None`` unless at
+    least one NG image has a mask.
+    """
+    labels, scores = [], []
+    has_gt_ng = False
+    for name, amap in items:
+        exp = expected_label(name)
+        gt = masks.get(name)
+        if exp == "NG" and gt is not None:
+            has_gt_ng = True
+        if exp == "OK" and gt is None:
+            gt = np.zeros(np.shape(amap), dtype=bool)
+        if exp is None or gt is None:
+            continue
+        labels.append(np.asarray(gt, dtype=bool).ravel())
+        scores.append(np.asarray(amap, dtype=float).ravel())
+    if not labels or not has_gt_ng:
+        return None
+    return auroc(np.concatenate(labels), np.concatenate(scores))
 
 
 def iou(pred: np.ndarray, gt: np.ndarray) -> Optional[float]:
@@ -65,13 +102,11 @@ def load_masks(folder: str, size: Size = 64) -> Dict[str, np.ndarray]:
 
 
 def _evaluate(det, test_items, threshold, min_area, masks):
-    results, img_labels, img_scores, px_labels, px_scores, ious = [], [], [], [], [], []
+    results, img_labels, img_scores, maps, ious = [], [], [], [], []
     for name, img in test_items:
         res = det.detect(img, score_threshold=threshold, min_defect_area=min_area)
         exp = expected_label(name)
         gt = masks.get(name)
-        if exp == "OK" and gt is None:
-            gt = np.zeros(img.shape[:2], dtype=bool)
         amap = det.anomaly_map(img)
 
         img_iou = None
@@ -81,9 +116,7 @@ def _evaluate(det, test_items, threshold, min_area, masks):
         if exp is not None:
             img_labels.append(exp == "NG")
             img_scores.append(res["max_score"])
-            if gt is not None and (exp == "OK" or name in masks):
-                px_labels.append(gt.ravel())
-                px_scores.append(amap.ravel())
+        maps.append((name, amap))
 
         results.append({
             "image": name,
@@ -97,8 +130,7 @@ def _evaluate(det, test_items, threshold, min_area, masks):
             "applied_threshold": res["applied_threshold"],
         })
 
-    has_gt_ng = any(n in masks and expected_label(n) == "NG" for n, _ in test_items)
-    pixel_auc = auroc(np.concatenate(px_labels), np.concatenate(px_scores)) if px_labels and has_gt_ng else None
+    pixel_auc = pixel_auroc(maps, masks)
     valid_ious = [v for v in ious if v is not None]
     return results, {
         "image_auroc": auroc(img_labels, img_scores),

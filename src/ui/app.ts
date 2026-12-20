@@ -494,6 +494,7 @@ export class App {
       ...row(this.t("recall"), pct(sum.recall), "good"),
       ...row(this.t("fpr"), pct(sum.fpr), "bad"),
       ...row(this.t("meanIou"), fmt(sum.meanIou)),
+      ...row(this.t("pixelAuroc"), fmt(s.result.pixel_auroc ?? null)),
     );
   }
 
@@ -521,6 +522,7 @@ export class App {
     }
     const cols: [SortKey, MessageKey, (r: CompareRow) => string][] = [
       ["imageAuroc", "colAuroc", (r) => fmt(r.imageAuroc)],
+      ["pixelAuroc", "colPixelAuroc", (r) => fmt(r.pixelAuroc)],
       ["accuracy", "colAccuracy", (r) => pct(r.accuracy)],
       ["recall", "colRecall", (r) => pct(r.recall)],
       ["fpr", "colFpr", (r) => pct(r.fpr)],

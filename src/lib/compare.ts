@@ -7,6 +7,8 @@ export interface CompareRow {
   autoThreshold: number;
   /** Threshold-free ranking quality of the per-image max score (like methods/compare.py). */
   imageAuroc: number | null;
+  /** Pixel AUROC against the ground-truth masks, from the engine (null without masks). */
+  pixelAuroc: number | null;
   accuracy: number | null;
   recall: number | null;
   fpr: number | null;
@@ -42,6 +44,7 @@ export function compareRow(result: AnalysisResult, minArea: number): CompareRow 
       labelled.map((e) => e.image.expected === "NG"),
       labelled.map((e) => e.judgement.maxScore),
     ),
+    pixelAuroc: result.pixel_auroc ?? null,
     accuracy: summary.accuracy,
     recall: summary.recall,
     fpr: summary.fpr,

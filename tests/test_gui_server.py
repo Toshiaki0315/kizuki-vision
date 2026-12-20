@@ -277,3 +277,20 @@ def test_only_a_few_datasets_stay_loaded(dataset, monkeypatch):
     for size in (16, 24, 32, 40):
         _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=size)
     assert len(state.images) == gs.MAX_LOADED_DATASETS
+
+
+def test_analysis_reports_pixel_auroc_like_compare(dataset):
+    from methods import compare
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    train = np.stack([im for _, im in compare.load_folder(str(dataset / "train"), 32)])
+    tests = compare.load_folder(str(dataset / "test"), 32)
+    masks = compare.load_masks(str(dataset / "ground_truth"), 32)
+    expected = compare.compare_methods(train, tests, method_ids=["pixel_zscore"], masks=masks)["methods"][0]
+    assert res["pixel_auroc"] is not None
+    assert res["pixel_auroc"] == expected["pixel_auroc"]
+
+
+def test_pixel_auroc_is_null_without_ground_truth(image_dirs):
+    root = image_dirs[0].parent
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(root), size=32)["result"]
+    assert res["pixel_auroc"] is None

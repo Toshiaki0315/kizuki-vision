@@ -29,7 +29,7 @@ import numpy as np
 from PIL import Image
 
 from methods.base import CALIBRATION_STRATEGIES
-from methods.compare import expected_label, load_masks
+from methods.compare import expected_label, load_masks, pixel_auroc
 from methods.registry import discover_methods, list_method_metadata
 from methods.run_method import IMAGE_EXTS, load_folder
 
@@ -54,6 +54,7 @@ class LoadedDataset:
     train: np.ndarray
     test: List[Tuple[str, np.ndarray]]
     input_png: Dict[str, str]
+    masks: Dict[str, np.ndarray]
     gt_mask: Dict[str, str]
 
 
@@ -186,6 +187,7 @@ def _load(state: EngineState, root: Path, size: int) -> LoadedDataset:
         train=np.stack([im for _, im in train]),
         test=test,
         input_png={name: _png_base64(img) for name, img in test},
+        masks=masks,
         gt_mask={name: _mask_b64(m) for name, m in masks.items()},
     )
     state.images.pop(key, None)
@@ -238,10 +240,12 @@ def _source_aspect(root: Path) -> float:
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit, det, data = _fit_loaded(state, req)
     images = []
+    maps = []
     for name, img in data.test:
         t0 = time.perf_counter()
         amap = det.anomaly_map(img)
         infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        maps.append((name, amap))
         images.append({
             "image": name,
             "expected": expected_label(name),
@@ -250,7 +254,14 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
             "gt_mask": data.gt_mask.get(name),
             "inference_ms": infer_ms,
         })
-    return {"fit": fit, "images": images, "aspect": data.aspect, "encoding": ENCODING}
+    return {
+        "fit": fit,
+        "images": images,
+        "aspect": data.aspect,
+        "encoding": ENCODING,
+        # Threshold-free, so computed once here with the same function as `make compare`.
+        "pixel_auroc": pixel_auroc(maps, data.masks),
+    }
 
 
 COMMANDS = {

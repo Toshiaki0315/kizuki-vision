@@ -88,6 +88,9 @@ describe("binary maps", () => {
     expect(Array.from(r.images[0].gt_mask!)).toEqual([1, 0]);
     expect(r.images[1].gt_mask).toBeNull();
     expect(r.aspect).toBe(2);
+    expect(r.pixel_auroc).toBeNull(); // older engines send none
+    const withPixel = await createEngine(vi.fn().mockResolvedValue({ ...wire, pixel_auroc: 0.91 })).analyzeAll("m", "/d", 64);
+    expect(withPixel.pixel_auroc).toBe(0.91);
   });
 
   it("rejects an unknown encoding", async () => {

@@ -45,8 +45,10 @@ export interface ImageResult {
 export interface AnalysisResult {
   fit: FitResult;
   images: ImageResult[];
-  /** Width / height of the source images (the maps are square). */
+  /** Width / height of the source images. */
   aspect?: number;
+  /** Pixel AUROC against the ground-truth masks (null without masks); threshold free. */
+  pixel_auroc?: number | null;
 }
 
 type Wire<T, K extends keyof T, V> = Omit<T, K> & { [P in K]: V };
@@ -54,6 +56,7 @@ interface AnalysisWire {
   fit: Wire<FitResult, "calibration_maps", string[]>;
   images: Wire<ImageResult, "anomaly_map" | "gt_mask", string | null>[];
   aspect?: number;
+  pixel_auroc?: number | null;
   encoding?: { map: string; mask: string };
 }
 
@@ -91,6 +94,7 @@ function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
       gt_mask: im.gt_mask === null ? null : decodeMask(im.gt_mask),
     })),
     aspect: wire.aspect,
+    pixel_auroc: wire.pixel_auroc ?? null,
   };
 }
 

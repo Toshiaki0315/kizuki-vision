@@ -254,3 +254,41 @@ def test_load_masks_accepts_width_height(tmp_path):
     Image.fromarray(arr).save(tmp_path / "ng_a.png")
     m = compare.load_masks(str(tmp_path), size=(16, 12))["ng_a.png"]
     assert m.shape == (12, 16) and m[:, 8:].all() and not m[:, :8].any()
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_auroc_matches_sklearn_with_ties(seed):
+    from sklearn.metrics import roc_auc_score
+    rng = np.random.default_rng(seed)
+    n = 500 + 300 * seed
+    labels = rng.random(n) < (0.02 + 0.1 * seed)
+    scores = np.round(rng.random(n) + labels * 0.3, 1 + seed % 3)  # coarse rounding -> many ties
+    assert compare.auroc(labels, scores) == round(float(roc_auc_score(labels, scores)), 4)
+
+
+def test_pixel_auroc_function_selects_the_same_pixels_as_compare():
+    def amap(v, hot=None):
+        m = np.full((4, 4), v)
+        if hot:
+            m[:2, :2] = hot
+        return m
+    gt = np.zeros((4, 4), bool)
+    gt[:2, :2] = True
+    masks = {"ng_a.png": gt, "ok_b.png": np.zeros((4, 4), bool)}
+    items = [
+        ("ng_a.png", amap(0.1, hot=0.9)),
+        ("ok_b.png", amap(0.2)),
+        ("ok_c.png", amap(0.3)),          # OK without a mask counts as all normal
+        ("ng_nomask.png", amap(0.95)),    # NG without a mask is left out
+        ("unlabeled.png", amap(0.99)),    # no expected label: left out
+    ]
+    # positives: 4 pixels at 0.9; negatives: 12 at 0.1 + 16 at 0.2 + 16 at 0.3
+    assert compare.pixel_auroc(items, masks) == 1.0
+    items[2] = ("ok_c.png", amap(0.9))  # 16 negatives tie with the positives
+    assert compare.pixel_auroc(items, masks) == pytest.approx(round((28 + 0.5 * 16) / 44, 4))
+
+
+def test_pixel_auroc_needs_a_defect_with_a_mask():
+    items = [("ok_a.png", np.zeros((2, 2))), ("ng_b.png", np.ones((2, 2)))]
+    assert compare.pixel_auroc(items, {}) is None
+    assert compare.pixel_auroc([], {}) is None
