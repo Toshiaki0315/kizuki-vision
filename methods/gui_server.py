@@ -24,7 +24,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TextIO, Tuple
+from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
 import numpy as np
 from PIL import Image
@@ -45,6 +45,8 @@ MAX_LOADED_DATASETS = 2  # decoded datasets kept in memory (one dataset at two s
 # method at two settings, while the settings search (every resolution x
 # preprocessing) cannot pile up a hundred fits.
 MAX_DETECTORS = 32
+# Test images scored per call: bounds the memory CNN methods hold for features.
+INFER_CHUNK = 64
 
 Signature = Tuple[Tuple[str, str, int, int], ...]
 # method, root, size, calibration, preprocess, excluded training images, file signature
@@ -270,7 +272,7 @@ def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any]
         "train_names": [data.train_names[i] for i in kept],
         # Left-out training images, scored by this model (which never saw them).
         "excluded": list(excluded),
-        "excluded_maps": [_map_b64(m) for m in det.anomaly_maps(data.train[left_out])] if left_out else [],
+        "excluded_maps": [_map_b64(m) for m in _maps_in_chunks(det, data.train[left_out])],
         "fit_ms": state.fit_ms[key],
         "cached": cached,
     }, det, data
@@ -290,13 +292,26 @@ def _source_aspect(root: Path) -> float:
     return 1.0
 
 
+def _maps_in_chunks(det: Any, images: Sequence[np.ndarray]) -> List[np.ndarray]:
+    """``det.anomaly_maps`` over at most INFER_CHUNK images at a time.
+
+    CNN methods keep the features of every image they are given until the maps
+    are done (about 1.5 MB an image at their input size), so one call for a
+    large test folder could run out of memory; chunks of INFER_CHUNK still
+    batch well on the GPU.
+    """
+    maps: List[np.ndarray] = []
+    for start in range(0, len(images), INFER_CHUNK):
+        maps.extend(det.anomaly_maps(np.stack(images[start:start + INFER_CHUNK])))
+    return maps
+
+
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit, det, data = _fit_loaded(state, req)
     images = []
     maps = []
     t0 = time.perf_counter()
-    # One call for all test images: CNN methods batch them on the GPU.
-    amaps = det.anomaly_maps(np.stack([img for _, img in data.test])) if data.test else []
+    amaps = _maps_in_chunks(det, [img for _, img in data.test])
     infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(amaps), 1), 2)
     for (name, _img), amap in zip(data.test, amaps):
         maps.append((name, amap))

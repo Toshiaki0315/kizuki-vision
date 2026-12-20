@@ -512,9 +512,10 @@ export class App {
       },
       ...this.checkFiles(s, methodName, tr),
     ];
+    let folder: string | null = null;
     try {
       progress(0);
-      const folder = await this.engine.exportCreate(dir, exportFolderName(dataset.name, methodId, at));
+      folder = await this.engine.exportCreate(dir, exportFolderName(dataset.name, methodId, at));
       await this.engine.exportWrite(folder, tables);
       const aspect = s.result.aspect ?? 1;
       for (let start = 0; start < total; start += EXPORT_BATCH) {
@@ -541,7 +542,13 @@ export class App {
       this.exportMessage = { text: this.t("exportDone", { path: folder }), error: false };
       this.exportFolder = folder;
     } catch (e) {
-      this.exportMessage = { text: this.t("exportFailed", { error: String(e) }), error: true };
+      // Leave no half-written folder behind to be mistaken for a finished export.
+      const gone = folder === null || (await this.engine.exportDiscard(folder).catch(() => false));
+      const failed = this.t("exportFailed", { error: String(e) });
+      this.exportMessage = {
+        text: folder === null ? failed : `${failed} ${gone ? this.t("exportDiscarded") : this.t("exportLeft", { path: folder })}`,
+        error: true,
+      };
     } finally {
       this.exporting = false;
       this.refreshStatus();

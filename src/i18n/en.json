@@ -226,5 +226,7 @@
   "searchColMethod": "Best method",
   "searchRowHint": "Click to switch to these settings and this method. Each row is the most accurate method of its setting; shaded rows cannot be told apart from the best one",
   "recommendTiedAccurate": "Its accuracy cannot be told apart from {others}, but none is clearly faster (1.5× or more, within 5 points of accuracy): the most accurate is recommended.",
-  "searchTiedAccurate": "Its accuracy cannot be told apart from {n} other settings, but none is clearly faster (1.5× or more, within 5 points of accuracy): the most accurate is recommended."
+  "searchTiedAccurate": "Its accuracy cannot be told apart from {n} other settings, but none is clearly faster (1.5× or more, within 5 points of accuracy): the most accurate is recommended.",
+  "exportDiscarded": "The unfinished export folder was removed.",
+  "exportLeft": "The unfinished export folder could not be removed (it holds other files): {path}"
 }

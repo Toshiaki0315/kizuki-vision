@@ -103,6 +103,13 @@ describe("export", () => {
     expect(invoke).toHaveBeenCalledWith("export_write", { folder: "/out/run", files });
   });
 
+  it("discards an unfinished export folder", async () => {
+    const invoke = vi.fn().mockResolvedValue(true);
+    await expect(createEngine(invoke).exportDiscard("/out/run")).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("export_discard", { folder: "/out/run" });
+    await expect(createEngine(vi.fn().mockResolvedValue(false)).exportDiscard("/out/run")).resolves.toBe(false);
+  });
+
   it("shows the export folder in Finder", async () => {
     const invoke = vi.fn().mockResolvedValue(null);
     await createEngine(invoke).exportReveal("/out/run");

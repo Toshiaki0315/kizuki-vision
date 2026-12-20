@@ -72,6 +72,16 @@ async fn export_write(
     exports.write(std::path::Path::new(&folder), &files)
 }
 
+/// Remove an unfinished export folder made by `export_create` (only what was written
+/// into it); returns whether the folder itself is gone.
+#[tauri::command]
+async fn export_discard(
+    exports: tauri::State<'_, Exports>,
+    folder: String,
+) -> Result<bool, String> {
+    exports.discard(std::path::Path::new(&folder))
+}
+
 /// Show a folder made by `export_create` in Finder.
 #[tauri::command]
 async fn export_reveal(exports: tauri::State<'_, Exports>, folder: String) -> Result<(), String> {
@@ -99,6 +109,7 @@ pub fn run() {
             engine_workers,
             export_create,
             export_write,
+            export_discard,
             export_reveal
         ])
         .run(tauri::generate_context!())

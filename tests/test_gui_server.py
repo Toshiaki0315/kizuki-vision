@@ -110,6 +110,21 @@ def test_keeps_the_most_recently_used_fits_only(dataset, monkeypatch):
     assert fit(24)["cached"] is False
 
 
+def test_scores_test_images_a_few_at_a_time(dataset, monkeypatch):
+    state = gs.EngineState()
+    whole = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]  # one call
+    monkeypatch.setattr(gs, "INFER_CHUNK", 2)
+    det = next(iter(state.detectors.values()))
+    calls = []
+    original = type(det).anomaly_maps
+    monkeypatch.setattr(type(det), "anomaly_maps", lambda self, images: calls.append(len(images)) or original(self, images))
+    res = _call(state, cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
+    assert calls == [2, 1]  # 3 test images, at most 2 per call
+    # Same maps, in the same order, as before.
+    assert [r["image"] for r in res["images"]] == [r["image"] for r in whole["images"]]
+    assert [r["anomaly_map"] for r in res["images"]] == [r["anomaly_map"] for r in whole["images"]]
+
+
 def test_fit_rejects_unknown_method_and_bad_dataset(dataset, tmp_path):
     state = gs.EngineState()
     assert _call(state, cmd="fit", method="nope", dataset=str(dataset))["ok"] is False

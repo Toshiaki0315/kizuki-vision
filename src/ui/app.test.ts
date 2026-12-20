@@ -106,6 +106,7 @@ function fakeEngine() {
     fit: vi.fn(async (method: string, _d: string, opts: AnalysisOptions) => fitFor(method, opts)),
     exportCreate: vi.fn(async (dir: string, name: string) => `${dir}/${name}`),
     exportWrite: vi.fn(async (_folder: string, files: { path: string }[]) => files.length),
+    exportDiscard: vi.fn(async () => true),
     exportReveal: vi.fn(),
   };
   return engine;
@@ -382,6 +383,32 @@ describe("App", () => {
     expect(again.map((f) => f.path)).toContain("label_check.csv");
     expect(again.find((f) => f.path === "label_check.csv")!.text).toContain("ng_2.png");
     expect(document.body.textContent).toContain("書き出しました");
+  });
+
+  it("removes a half-written export folder when writing fails", async () => {
+    const engine = await startApp(async () => "/out");
+    const withImages = [...document.querySelectorAll("label")].find((l) => l.textContent?.includes("画像も保存"))!;
+    withImages.querySelector("input")!.click();
+    engine.exportWrite.mockRejectedValueOnce("disk full");
+    await click("フォルダを選んで書き出す");
+    const folder = await engine.exportCreate.mock.results[0].value;
+    expect(engine.exportDiscard).toHaveBeenCalledWith(folder);
+    expect(document.body.textContent).toContain("書き出しに失敗しました: disk full 途中まで書き出したフォルダは削除しました。");
+    const reveal = [...document.querySelectorAll("button")].find((b) => b.textContent === "Finder で表示")!;
+    expect(reveal.hidden).toBe(true); // nothing finished to show
+
+    // When something else is in it, the folder stays and the message says where.
+    engine.exportDiscard.mockResolvedValueOnce(false);
+    engine.exportWrite.mockRejectedValueOnce("disk full");
+    await click("フォルダを選んで書き出す");
+    expect(document.body.textContent).toContain(`削除できませんでした (書き出し以外のファイルがあるため): ${folder}`);
+
+    // No folder made: nothing to remove.
+    engine.exportDiscard.mockClear();
+    engine.exportCreate.mockRejectedValueOnce("no access");
+    await click("フォルダを選んで書き出す");
+    expect(engine.exportDiscard).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("書き出しに失敗しました: no access");
   });
 
   it("keeps exclusions per dataset when switching", async () => {

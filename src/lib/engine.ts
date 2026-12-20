@@ -179,6 +179,8 @@ export function createEngine(invoke: InvokeFn) {
     exportCreate: (dir: string, name: string) => invoke("export_create", { dir, name }) as Promise<string>,
     /** Write new files into a folder made by `exportCreate`; never overwrites. */
     exportWrite: (folder: string, files: ExportFile[]) => invoke("export_write", { folder, files }) as Promise<number>,
+    /** Remove an unfinished export folder (only what was written into it); resolves to whether it is gone. */
+    exportDiscard: async (folder: string): Promise<boolean> => (await invoke("export_discard", { folder })) === true,
     /** Show a folder made by `exportCreate` in Finder. */
     exportReveal: async (folder: string): Promise<void> => {
       await invoke("export_reveal", { folder });

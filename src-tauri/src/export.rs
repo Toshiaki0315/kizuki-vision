@@ -2,9 +2,10 @@
 //! a new folder inside a folder the user picked.
 //!
 //! The GUI can only ever write into a folder this module created during the
-//! session, never overwrite a file, and never leave that folder.
+//! session, never overwrite a file, and never leave that folder. An export that
+//! fails half way can be discarded: only what this module created goes.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -26,10 +27,11 @@ pub struct ExportFile {
     pub base64: Option<String>,
 }
 
-/// Folders created by [`Exports::create`] in this session; only they can be written to.
+/// Folders created by [`Exports::create`] in this session (only they can be
+/// written to), each with the files and sub-folders written into it, oldest first.
 #[derive(Default)]
 pub struct Exports {
-    folders: Mutex<HashSet<PathBuf>>,
+    folders: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
 }
 
 /// Deepest relative path the GUI may write: a file, or a file in one sub-folder.
@@ -76,7 +78,10 @@ impl Exports {
             };
             match fs::create_dir(&candidate) {
                 Ok(()) => {
-                    self.folders.lock().unwrap().insert(candidate.clone());
+                    self.folders
+                        .lock()
+                        .unwrap()
+                        .insert(candidate.clone(), Vec::new());
                     return Ok(candidate);
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -91,7 +96,7 @@ impl Exports {
 
     /// Write new files into a folder made by [`Exports::create`]; returns how many were written.
     pub fn write(&self, folder: &Path, files: &[ExportFile]) -> Result<usize, String> {
-        if !self.folders.lock().unwrap().contains(folder) {
+        if !self.folders.lock().unwrap().contains_key(folder) {
             return Err(format!("not an export folder: {}", folder.display()));
         }
         // Check everything first, so a bad entry writes nothing.
@@ -108,25 +113,58 @@ impl Exports {
             debug_assert!(rel.components().all(|c| matches!(c, Component::Normal(_))));
             planned.push((folder.join(rel), bytes));
         }
+        let created = |path: &Path| {
+            if let Some(list) = self.folders.lock().unwrap().get_mut(folder) {
+                list.push(path.to_path_buf());
+            }
+        };
         for (target, bytes) in &planned {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            // At most one sub-folder deep (MAX_DEPTH), so the parent is the folder or one in it.
+            let parent = target.parent().unwrap_or(folder);
+            if parent != folder {
+                match fs::create_dir(parent) {
+                    Ok(()) => created(parent),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("cannot create {}: {e}", parent.display())),
+                }
             }
             let mut out = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(target)
                 .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+            created(target);
             out.write_all(bytes)
                 .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         }
         Ok(planned.len())
     }
 
+    /// Remove an unfinished export: the files and sub-folders [`Exports::write`]
+    /// created, then the folder itself. Anything else found there (put by someone
+    /// else) is left, with the folders holding it. Returns whether the folder is gone;
+    /// either way it can no longer be written to.
+    pub fn discard(&self, folder: &Path) -> Result<bool, String> {
+        let written = self
+            .folders
+            .lock()
+            .unwrap()
+            .remove(folder)
+            .ok_or_else(|| format!("not an export folder: {}", folder.display()))?;
+        for path in written.iter().rev() {
+            // A sub-folder is listed before its files, so it is empty by the time it comes up.
+            let _ = if path.is_dir() {
+                fs::remove_dir(path)
+            } else {
+                fs::remove_file(path)
+            };
+        }
+        Ok(fs::remove_dir(folder).is_ok())
+    }
+
     /// `open -R <folder>`: shows a folder made by [`Exports::create`] selected in Finder.
     pub fn reveal_command(&self, folder: &Path) -> Result<Command, String> {
-        if !self.folders.lock().unwrap().contains(folder) {
+        if !self.folders.lock().unwrap().contains_key(folder) {
             return Err(format!("not an export folder: {}", folder.display()));
         }
         let mut cmd = Command::new("/usr/bin/open");
@@ -274,6 +312,47 @@ mod tests {
         ex.write(&folder, &[text("a.csv", "first")]).unwrap();
         assert!(ex.write(&folder, &[text("a.csv", "second")]).is_err());
         assert_eq!(fs::read_to_string(folder.join("a.csv")).unwrap(), "first");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn discards_an_unfinished_export_and_only_what_it_wrote() {
+        let dir = scratch();
+        let ex = Exports::default();
+        let folder = ex.create(&dir, "run").unwrap();
+        ex.write(&folder, &[text("a.csv", "x"), text("images/1.png", "x")])
+            .unwrap();
+        // The next batch fails half way: the first file is written, the second exists.
+        fs::write(folder.join("images/3.png"), "someone else's").unwrap();
+        assert!(ex
+            .write(
+                &folder,
+                &[text("images/2.png", "x"), text("images/3.png", "x")]
+            )
+            .is_err());
+        assert!(folder.join("images/2.png").exists());
+
+        // Someone else's file stays, with the folders holding it.
+        assert_eq!(ex.discard(&folder), Ok(false));
+        assert!(!folder.join("a.csv").exists());
+        assert!(!folder.join("images/1.png").exists());
+        assert!(!folder.join("images/2.png").exists());
+        assert_eq!(
+            fs::read_to_string(folder.join("images/3.png")).unwrap(),
+            "someone else's"
+        );
+        // Discarded folders take no more files and cannot be discarded again.
+        assert!(ex.write(&folder, &[text("b.csv", "x")]).is_err());
+        assert!(ex.discard(&folder).is_err());
+
+        let clean = ex.create(&dir, "clean").unwrap();
+        ex.write(&clean, &[text("a.csv", "x"), text("images/1.png", "x")])
+            .unwrap();
+        assert_eq!(ex.discard(&clean), Ok(true));
+        assert!(!clean.exists());
+        // Never someone else's folder.
+        assert!(ex.discard(&dir).is_err());
+        assert!(dir.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
