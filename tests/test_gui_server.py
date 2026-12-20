@@ -40,12 +40,12 @@ def _call(state, **req):
 
 
 def test_registry_does_not_treat_gui_server_as_method():
-    assert len(discover_methods()) == 13
+    assert len(discover_methods()) == 14
 
 
 def test_ping():
     res = _call(gs.EngineState(), cmd="ping")
-    assert res == {"id": 1, "ok": True, "result": {"engine": "kizuki-vision", "methods": 13}}
+    assert res == {"id": 1, "ok": True, "result": {"engine": "kizuki-vision", "methods": 14}}
 
 
 def test_unknown_command_and_bad_request_are_errors():
@@ -56,7 +56,7 @@ def test_unknown_command_and_bad_request_are_errors():
 
 def test_list_methods_returns_bilingual_metadata():
     res = _call(gs.EngineState(), cmd="list_methods")["result"]
-    assert len(res) == 13
+    assert len(res) == 14
     assert {"ja", "en"} <= set(res[0]["name"]) and "pros" in res[0]
 
 

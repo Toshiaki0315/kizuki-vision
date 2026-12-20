@@ -110,6 +110,42 @@ def _uses_pretrained() -> bool:
     return os.environ.get("KIZUKI_CNN_WEIGHTS", "pretrained").lower() != "random"
 
 
+def input_shape(h: int, w: int, size: int) -> Tuple[int, int]:
+    """CNN input with ``size`` on the long side, both sides multiples of 16."""
+    scale = size / max(h, w)
+    return (max(32, int(round(h * scale / 16)) * 16), max(32, int(round(w * scale / 16)) * 16))
+
+
+def cnn_features(images: np.ndarray, size: int):
+    """(N, H, W, 3) images in [0, 1] -> (N, h/8, w/8, 384) patch features on the device.
+
+    ResNet18 layer2 and the upsampled layer3, averaged over 3x3 neighbours.
+    Shared by the CNN methods (PatchCore, PaDiM).
+    """
+    import torch
+    import torch.nn.functional as F
+
+    dev = device()
+    model = _extractor(_uses_pretrained(), str(dev))
+    images = np.asarray(images, dtype=np.float32)
+    h_in, w_in = input_shape(images.shape[1], images.shape[2], size)
+    mean = torch.tensor(IMAGENET_MEAN, device=dev).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD, device=dev).view(1, 3, 1, 1)
+    out = []
+    with torch.no_grad():
+        for start in range(0, len(images), BATCH):
+            x = torch.from_numpy(images[start:start + BATCH]).permute(0, 3, 1, 2).to(dev)
+            x = F.interpolate(x, size=(h_in, w_in), mode="bilinear", align_corners=False)
+            x = (x - mean) / std
+            x = model.maxpool(model.relu(model.bn1(model.conv1(x))))
+            f2 = model.layer2(model.layer1(x))
+            f3 = model.layer3(f2)
+            f3 = F.interpolate(f3, size=f2.shape[-2:], mode="bilinear", align_corners=False)
+            f = F.avg_pool2d(torch.cat([f2, f3], dim=1), kernel_size=3, stride=1, padding=1)
+            out.append(f.permute(0, 2, 3, 1).contiguous())
+    return torch.cat(out, dim=0)
+
+
 class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
     METADATA = VisualMethodMetadata(
         id="patchcore_cnn",
@@ -156,35 +192,11 @@ class PatchcoreCnnDetector(VisualAnomalyDetectorBase):
     # --- features -----------------------------------------------------------
 
     def _input_shape(self, h: int, w: int) -> Tuple[int, int]:
-        """CNN input with ``input_size`` on the long side, both sides multiples of 16."""
-        size = int(self.params["input_size"])
-        scale = size / max(h, w)
-        return (max(32, int(round(h * scale / 16)) * 16), max(32, int(round(w * scale / 16)) * 16))
+        return input_shape(h, w, int(self.params["input_size"]))
 
     def _features(self, images: np.ndarray):
         """(N, H, W, 3) images in [0, 1] -> (N, h/8, w/8, 384) patch features on the device."""
-        import torch
-        import torch.nn.functional as F
-
-        dev = device()
-        model = _extractor(_uses_pretrained(), str(dev))
-        images = np.asarray(images, dtype=np.float32)
-        h_in, w_in = self._input_shape(images.shape[1], images.shape[2])
-        mean = torch.tensor(IMAGENET_MEAN, device=dev).view(1, 3, 1, 1)
-        std = torch.tensor(IMAGENET_STD, device=dev).view(1, 3, 1, 1)
-        out = []
-        with torch.no_grad():
-            for start in range(0, len(images), BATCH):
-                x = torch.from_numpy(images[start:start + BATCH]).permute(0, 3, 1, 2).to(dev)
-                x = F.interpolate(x, size=(h_in, w_in), mode="bilinear", align_corners=False)
-                x = (x - mean) / std
-                x = model.maxpool(model.relu(model.bn1(model.conv1(x))))
-                f2 = model.layer2(model.layer1(x))
-                f3 = model.layer3(f2)
-                f3 = F.interpolate(f3, size=f2.shape[-2:], mode="bilinear", align_corners=False)
-                f = F.avg_pool2d(torch.cat([f2, f3], dim=1), kernel_size=3, stride=1, padding=1)
-                out.append(f.permute(0, 2, 3, 1).contiguous())
-        return torch.cat(out, dim=0)
+        return cnn_features(images, int(self.params["input_size"]))
 
     # --- memory bank ----------------------------------------------------------
 

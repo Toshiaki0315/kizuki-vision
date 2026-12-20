@@ -20,7 +20,7 @@ def test_expected_label_from_filename(name, expected):
 
 
 def test_registry_does_not_treat_compare_as_method():
-    assert len(discover_methods()) == 13
+    assert len(discover_methods()) == 14
 
 
 def _items():
@@ -71,7 +71,7 @@ def test_compare_methods_manual_threshold_applies_to_all():
 
 def test_compare_methods_default_runs_all_and_rejects_unknown():
     train, tests = _items()
-    assert len(compare.compare_methods(train, tests[:1])["methods"]) == 13
+    assert len(compare.compare_methods(train, tests[:1])["methods"]) == 14
     with pytest.raises(ValueError, match="Unknown method"):
         compare.compare_methods(train, tests, method_ids=["nope"])
 

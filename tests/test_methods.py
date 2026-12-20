@@ -8,7 +8,7 @@ from methods.registry import discover_methods, list_method_metadata
 
 
 def test_registry_has_13_methods():
-    assert len(discover_methods()) == 13
+    assert len(discover_methods()) == 14
 
 
 def test_metadata_bilingual():
