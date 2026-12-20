@@ -66,7 +66,7 @@ select { font: inherit; color: var(--text); background: var(--bg); border: 1px s
 .chip.warn { background: #4a3a12; color: #ffd23c; font-weight: 600; white-space: nowrap; }
 .image-item .score { font-size: 12px; font-variant-numeric: tabular-nums; justify-self: end; }
 .list-tabs { display: flex; gap: 4px; margin: 14px 0 6px; border-bottom: 1px solid var(--border); }
-.list-tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 4px 8px; font-weight: 600; }
+.list-tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 4px 6px; font-weight: 600; font-size: 12px; }
 .list-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
 .views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -183,3 +183,10 @@ button.small:hover { border-color: var(--accent); }
 button.link { background: none; border: none; color: var(--accent); padding: 0 0 0 6px; cursor: pointer; text-decoration: underline; font-size: inherit; }
 .metrics dd.full { grid-column: 1 / -1; margin: 8px 0 0; }
 .exclude-toggle { width: 100%; }
+.scope-switch { display: flex; gap: 4px; margin-bottom: 6px; }
+.scope-switch .scope { background: none; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); padding: 1px 10px; font-size: 11px; }
+.scope-switch .scope.active { border-color: var(--accent); color: var(--accent); }
+.need-compare { padding: 8px 4px; font-size: 12px; }
+.need-compare .action { margin-top: 4px; }
+.list-tabs { flex-wrap: wrap; }
+.need-compare.partial { padding: 2px 4px 6px; font-size: 11px; }

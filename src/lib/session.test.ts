@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnalysisResult } from "./engine";
-import { Session } from "./session";
+import { Session, SessionCache } from "./session";
 
 // 4x4 maps: "ng" has a 2x2 hot square, "ok" is flat. Normals are flat 0.2 with one hot pixel.
 const W = 4;
@@ -155,5 +155,33 @@ describe("Session", () => {
     expect(s.trainingMap(0, true).data[0]).toBeCloseTo(0.9, 6);
     s.setMinArea(5);
     expect(s.excludedScores()[0]).toBeLessThan(0.5); // no region of 5 px
+  });
+
+  it("knows whether a training image sets the auto threshold", () => {
+    const s = new Session(result, 1);
+    expect(s.setsAutoThreshold(1)).toBe(true); // the hot pixel
+    expect(s.setsAutoThreshold(0)).toBe(false);
+    s.setAllowedFpr(0.5); // one of the two may be NG: the flat one sets it now
+    expect(s.setsAutoThreshold(1)).toBe(false);
+  });
+
+  it("computes the auto threshold of another fit with its own settings", () => {
+    const s = new Session(result, 1);
+    const other = { ...result.fit, calibration_maps: [flat(0.3), flat(0.1)] };
+    expect(s.autoThresholdOf(other)).toBeCloseTo(0.300001, 6);
+    s.setMinArea(17); // no region that big: the floor
+    expect(s.autoThresholdOf(other)).toBeCloseTo(0.05, 6);
+  });
+});
+
+describe("SessionCache", () => {
+  it("keeps one auto-threshold session per result and settings", () => {
+    const cache = new SessionCache();
+    const a = cache.get(result, 1, 0);
+    expect(cache.get(result, 1, 0)).toBe(a);
+    expect(cache.get(result, 2, 0)).not.toBe(a);
+    expect(cache.get(result, 1, 0.5)).not.toBe(a);
+    expect(a.auto).toBe(true);
+    expect(cache.get({ ...result }, 1, 0)).not.toBe(a);
   });
 });

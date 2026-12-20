@@ -112,19 +112,23 @@ export function decodeMask(base64: string): Uint8Array {
   return bytes(base64);
 }
 
+function decodeFit(fit: AnalysisWire["fit"]): FitResult {
+  return {
+    ...fit,
+    calibration_maps: fit.calibration_maps.map(decodeMap),
+    train_names: fit.train_names ?? null,
+    excluded: fit.excluded ?? [],
+    excluded_maps: (fit.excluded_maps ?? []).map(decodeMap),
+  };
+}
+
 function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
   const enc = wire.encoding;
   if (enc?.map !== "u16le-base64" || enc?.mask !== "u8-base64") {
     throw new Error(`Unsupported map encoding from the engine: ${JSON.stringify(enc)}`);
   }
   return {
-    fit: {
-      ...wire.fit,
-      calibration_maps: wire.fit.calibration_maps.map(decodeMap),
-      train_names: wire.fit.train_names ?? null,
-      excluded: wire.fit.excluded ?? [],
-      excluded_maps: (wire.fit.excluded_maps ?? []).map(decodeMap),
-    },
+    fit: decodeFit(wire.fit),
     images: wire.images.map((im) => ({
       ...im,
       anomaly_map: decodeMap(im.anomaly_map as string),
@@ -139,6 +143,16 @@ function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
 export type ExportFile = { path: string; text: string } | { path: string; base64: string };
 
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+function analysisArgs(method: string, dataset: string, opts: AnalysisOptions) {
+  return {
+    method,
+    dataset,
+    size: opts.size,
+    preprocess: opts.preprocess,
+    ...(opts.exclude?.length ? { exclude: opts.exclude } : {}),
+  };
+}
 
 export function createEngine(invoke: InvokeFn) {
   const request = <T>(payload: Record<string, unknown>) => invoke("engine_request", { payload }) as Promise<T>;
@@ -183,16 +197,10 @@ export function createEngine(invoke: InvokeFn) {
         })
       ).images,
     analyzeAll: async (method: string, dataset: string, opts: AnalysisOptions) =>
-      decodeAnalysis(
-        await request<AnalysisWire>({
-          cmd: "analyze_all",
-          method,
-          dataset,
-          size: opts.size,
-          preprocess: opts.preprocess,
-          ...(opts.exclude?.length ? { exclude: opts.exclude } : {}),
-        }),
-      ),
+      decodeAnalysis(await request<AnalysisWire>({ cmd: "analyze_all", ...analysisArgs(method, dataset, opts) })),
+    /** Fit only (no test images): the held-out maps of a what-if exclusion. Cached by the engine. */
+    fit: async (method: string, dataset: string, opts: AnalysisOptions) =>
+      decodeFit(await request<AnalysisWire["fit"]>({ cmd: "fit", ...analysisArgs(method, dataset, opts) })),
   };
 }
 

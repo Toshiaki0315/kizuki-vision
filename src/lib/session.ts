@@ -1,6 +1,6 @@
 /** Slider state for one analysis result: everything here runs without the engine. */
 import { autoThreshold, iou, judge, regionScore, type Judgement, type ScoreMap } from "./analysis";
-import type { AnalysisResult, ImageResult } from "./engine";
+import type { AnalysisResult, FitResult, ImageResult } from "./engine";
 import { summarize, type Summary } from "./summary";
 
 export interface ImageEvaluation {
@@ -83,6 +83,21 @@ export class Session {
   }
 
   /**
+   * Whether training image `index` sets the auto threshold: leaving it out (with
+   * nothing refit) would lower it. Exact for the current maps, unlike the value after.
+   */
+  setsAutoThreshold(index: number): boolean {
+    return this.autoThresholdWithout(index) < this.autoThreshold() - 1e-9;
+  }
+
+  /** Auto threshold of another fit's held-out maps with this session's min area and allowed rate. */
+  autoThresholdOf(fit: FitResult): number {
+    const { width, height } = fit;
+    const maps = fit.calibration_maps.map((data) => ({ width, height, data }));
+    return autoThreshold(maps, this.minArea, this.allowedFpr);
+  }
+
+  /**
    * Auto threshold if training image `index` were left out (an estimate: the
    * other images' held-out maps are kept as they are, nothing is refit).
    */
@@ -154,4 +169,18 @@ export class Session {
 
 function clampArea(value: number): number {
   return Math.max(1, Math.round(value));
+}
+
+/** Auto-threshold sessions of analysis results (all methods' checks), one per result and settings. */
+export class SessionCache {
+  private readonly sessions = new WeakMap<AnalysisResult, Map<string, Session>>();
+
+  get(result: AnalysisResult, minArea: number, allowedFpr: number): Session {
+    let perResult = this.sessions.get(result);
+    if (!perResult) this.sessions.set(result, (perResult = new Map()));
+    const key = `${minArea}:${allowedFpr}`;
+    let s = perResult.get(key);
+    if (!s) perResult.set(key, (s = new Session(result, minArea, allowedFpr)));
+    return s;
+  }
 }

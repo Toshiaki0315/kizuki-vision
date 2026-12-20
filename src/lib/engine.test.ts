@@ -181,6 +181,15 @@ describe("binary maps", () => {
     expect(r.fit.excluded_maps).toEqual([]);
   });
 
+  it("fits without the test images, for an exact what-if", async () => {
+    const wire = { method: "m", width: 2, height: 1, calibration_maps: [b64([0, 0, 255, 255])], train_names: ["a"], excluded: ["b"], excluded_maps: [] };
+    const invoke = vi.fn().mockResolvedValue(wire);
+    const fit = await createEngine(invoke).fit("m", "/d", { size: 64, preprocess: "align", exclude: ["b"] });
+    expect(invoke.mock.calls[0][1].payload).toEqual({ cmd: "fit", method: "m", dataset: "/d", size: 64, preprocess: "align", exclude: ["b"] });
+    expect(Array.from(fit.calibration_maps[0])).toEqual([0, 1]);
+    expect(fit.excluded).toEqual(["b"]);
+  });
+
   it("rejects an unknown encoding", async () => {
     const wire = { fit: { calibration_maps: [] }, images: [], encoding: { map: "f64", mask: "u8-base64" } };
     await expect(createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" })).rejects.toThrow(/encoding/);
