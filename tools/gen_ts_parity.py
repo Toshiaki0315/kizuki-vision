@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -37,6 +37,11 @@ def _maps() -> Dict[str, np.ndarray]:
         diag[4 + i, 3 + i] = 0.8
     flat = np.full((H, W), 0.25)
     return {k: np.round(np.clip(v, 0, 1), 4) for k, v in {"blob": blob, "diag": diag, "noise": noise, "flat": flat}.items()}
+
+
+def _fixed(value: Optional[float]) -> Optional[float]:
+    """Without the last digits, which differ between Python versions (the fixture is compared as text)."""
+    return None if value is None else round(value, 12)
 
 
 def build() -> Dict[str, Any]:
@@ -70,18 +75,20 @@ def build() -> Dict[str, Any]:
         for a in (1, 12) for r in (0.0, 0.05, 0.25)
     ]
     # Every branch of AS241 (statistics.NormalDist.inv_cdf), which the TS port copies.
-    quantiles = [{"p": p, "z": NormalDist().inv_cdf(p)} for p in (1e-30, 1e-12, 0.001, 0.02, 0.3, 0.5, 0.9, 0.99, 1 - 1e-12)]
+    quantiles = [{"p": p, "z": _fixed(NormalDist().inv_cdf(p))} for p in (1e-30, 1e-12, 0.001, 0.02, 0.3, 0.5, 0.9, 0.99, 1 - 1e-12)]
     bounds = [
-        {"scores": s, "allowed_fpr": r, "bound": normal_bound(s, r)}
+        {"scores": s, "allowed_fpr": r, "bound": _fixed(normal_bound(s, r))}
         for s in ([0.173, 0.174, 0.181], [0.2, 0.25], [0.5], [0.3] * 21) for r in (0.0, 0.02, 0.1)
     ]
     # Regions narrowed to a focus (methods/refine.py): the focus is another map's high pixels.
     refine_cases = [
         {"map": m, "threshold": t, "min_area": a, "focus": f, "focus_threshold": ft,
-         "mask": refine_regions(defect_mask(maps[m] >= t, a), maps[f] >= ft).ravel().astype(int).tolist()}
+         "mask": refine_regions(defect_mask(maps[m] >= t, a), maps[f] >= ft, a).ravel().astype(int).tolist(),
+         "bboxes": extract_bboxes(maps[m] >= t, min_area=a, score_map=maps[m], focus=maps[f] >= ft)}
         for m, t, a, f, ft in [
             ("blob", 0.5, 5, "diag", 0.75), ("blob", 0.3, 1, "noise", 0.25), ("diag", 0.75, 12, "blob", 0.8),
             ("blob", 0.75, 5, "flat", 0.5),  # no focus pixel at all: every region whole
+            ("blob", 0.5, 12, "blob", 0.95),  # too few focus pixels in either region: whole as well
         ]
     ]
     rng = np.random.default_rng(7)

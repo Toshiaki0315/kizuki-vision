@@ -13,9 +13,15 @@ export class ResultStore {
 
   constructor(private readonly engine: Pick<Engine, "analyzeAll">) {}
 
-  private key(method: string, dataset: string, opts: AnalysisOptions) {
+  /** Names one analysis: a method on a dataset with given options. */
+  key(method: string, dataset: string, opts: AnalysisOptions) {
     const exclude = (opts.exclude ?? []).join("\u0001");
     return `${dataset}\u0000${method}\u0000${opts.size}\u0000${opts.preprocess}\u0000${exclude}`;
+  }
+
+  /** Whether `key` names an analysis of `dataset`. */
+  isOf(key: string, dataset: string): boolean {
+    return key.startsWith(`${dataset}\u0000`);
   }
 
   get(method: string, dataset: string, opts: AnalysisOptions): AnalysisResult | undefined {
@@ -50,9 +56,8 @@ export class ResultStore {
    * look again. One still running is not kept when it arrives.
    */
   forget(dataset: string): void {
-    const prefix = `${dataset}\u0000`;
-    for (const key of [...this.done.keys()]) if (key.startsWith(prefix)) this.done.delete(key);
-    for (const key of [...this.pending.keys()]) if (key.startsWith(prefix)) this.pending.delete(key);
+    for (const key of [...this.done.keys()]) if (this.isOf(key, dataset)) this.done.delete(key);
+    for (const key of [...this.pending.keys()]) if (this.isOf(key, dataset)) this.pending.delete(key);
   }
 
   /**

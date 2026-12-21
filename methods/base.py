@@ -100,30 +100,49 @@ def defect_mask(mask: np.ndarray, min_area: int = 20, connectivity: int = 8) -> 
     return keep[labels]
 
 
+#: A region narrows to its focus pixels only when they are at least this share of
+#: ``min_area``: a few stray pixels can lie off the defect (measured in TASKS.md).
+FOCUS_SHARE = 0.75
+
+
+def narrow_labels(labels: np.ndarray, count: int, focus: np.ndarray, min_area: int) -> np.ndarray:
+    """``labels`` with each region cut down to its ``focus`` pixels, or left whole when those are too few."""
+    focus = np.asarray(focus, dtype=bool)
+    narrowed = np.bincount(labels[focus], minlength=count + 1) >= max(1.0, FOCUS_SHARE * min_area)
+    narrowed[0] = False
+    return np.where(narrowed[labels] & ~focus, 0, labels)
+
+
 def extract_bboxes(
     mask: np.ndarray,
     min_area: int = 20,
     score_map: Optional[np.ndarray] = None,
     connectivity: int = 8,
+    focus: Optional[np.ndarray] = None,
 ) -> List[Dict[str, Any]]:
     """Return one bounding box per connected defect region, largest first.
 
     Regions smaller than ``min_area`` pixels are dropped, so scattered noise
     pixels do not add up to a defect. ``connectivity`` is 8 (diagonal
     neighbours touch) or 4. With ``score_map``, each box also gets the
-    highest anomaly score inside its region as ``max_score``.
+    highest anomaly score inside its region as ``max_score``. With ``focus``,
+    each region that counts is then narrowed to it (``narrow_labels``): still one box.
     """
     from scipy import ndimage
 
     labels, count, areas = _label_regions(mask, connectivity)
     if count == 0:
         return []
+    found = areas  # whether a region counts is decided before narrowing
+    if focus is not None:
+        labels = narrow_labels(labels, count, focus, min_area)
+        areas = np.bincount(labels.ravel(), minlength=count + 1)
 
     boxes: List[Dict[str, Any]] = []
     for idx, slc in enumerate(ndimage.find_objects(labels), start=1):
-        area = int(areas[idx])
-        if area < min_area:
+        if found[idx] < min_area:
             continue
+        area = int(areas[idx])
         ys, xs = slc
         box: Dict[str, Any] = {
             "x": int(xs.start),
@@ -343,6 +362,7 @@ class VisualAnomalyDetectorBase(ABC):
         score_threshold: Optional[float] = None,
         min_defect_area: int = 20,
     ) -> Dict[str, Any]:
+        """Verdict on one image, with its defect regions as the GUI shows them (narrowed to ``focus_masks``)."""
         t0 = time.perf_counter()
         amap = self.anomaly_map(image)
         infer_ms = (time.perf_counter() - t0) * 1000.0
@@ -350,6 +370,10 @@ class VisualAnomalyDetectorBase(ABC):
         thr = float(score_threshold) if score_threshold is not None else float(getattr(self, "auto_threshold_", 0.5))
         mask = amap >= thr
         bboxes = extract_bboxes(mask, min_area=min_defect_area, score_map=amap)
+        if bboxes:
+            focus = self.focus_masks(np.asarray(image)[None])[0]
+            if focus is not None:
+                bboxes = extract_bboxes(mask, min_area=min_defect_area, score_map=amap, focus=focus)
         is_ng = len(bboxes) > 0
 
         return {

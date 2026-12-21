@@ -57,7 +57,9 @@ describe("parity with methods/base.py", () => {
 describe("regions narrowed to a focus (methods/refine.py)", () => {
   it.each(parity.refine_cases)("$map thr=$threshold min=$min_area focus=$focus", (c) => {
     const focus = Uint8Array.from(map(c.focus).data, (v) => (v >= c.focus_threshold ? 1 : 0));
-    expect(Array.from(judge(map(c.map), c.threshold, c.min_area, focus).mask)).toEqual(c.mask);
+    const j = judge(map(c.map), c.threshold, c.min_area, focus);
+    expect(Array.from(j.mask)).toEqual(c.mask);
+    expect(j.bboxes.map(({ maxScore, ...b }) => ({ ...b, max_score: expect.closeTo(maxScore, 5) }))).toEqual(c.bboxes);
   });
 
   // 8x6: region A (rows 1-3, cols 1-3) with focus on its middle row, region B (cols 5-6) without focus.
@@ -86,12 +88,23 @@ describe("regions narrowed to a focus (methods/refine.py)", () => {
   });
 
   it("decides OK / NG on the regions as found, and changes nothing without a focus", () => {
-    // Region A has 9 px: NG at min area 9 although it narrows to 3 px.
-    const j = judge(scoreMap, 0.5, 9, focus);
+    // Region A has 9 px: NG at min area 9 although only 7 px of it are in the focus.
+    const most = new Uint8Array(48).fill(1);
+    most[at(1, 1)] = most[at(2, 1)] = 0;
+    const j = judge(scoreMap, 0.5, 9, most);
     expect(j.label).toBe("NG");
-    expect(j.bboxes).toEqual([{ x: 1, y: 2, w: 3, h: 1, area: 3, maxScore: 0.95 }]);
+    expect(j.bboxes).toEqual([{ x: 1, y: 1, w: 3, h: 3, area: 7, maxScore: 0.95 }]);
     expect(judge(scoreMap, 0.5, 10, focus).label).toBe("OK");
     expect(judge(scoreMap, 0.5, 4, null)).toEqual(judge(scoreMap, 0.5, 4));
+  });
+});
+
+describe("a focus too small to say where the defect is", () => {
+  it("leaves the region whole below 75% of the min area", () => {
+    const m: ScoreMap = { width: 4, height: 4, data: new Float32Array(16).fill(0.9) };
+    const focus = new Uint8Array(16).fill(1, 0, 3); // 3 px
+    expect(judge(m, 0.5, 4, focus).defectArea).toBe(3);
+    expect(judge(m, 0.5, 5, focus).defectArea).toBe(16);
   });
 });
 

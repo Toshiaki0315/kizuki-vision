@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -494,7 +495,7 @@ def test_exclusions_are_validated(dataset):
     assert every["ok"] is False and "every" in every["error"]
 
 
-def test_an_unexpected_failure_is_answered_not_fatal(dataset, monkeypatch):
+def test_an_unexpected_failure_is_answered_not_fatal(dataset, monkeypatch, capsys):
     """Anything a command raises (PyTorch's RuntimeError, PIL's DecompressionBombError,
     MemoryError, ...) comes back as ``ok: false``; the engine keeps serving."""
     def boom(state, req):
@@ -505,7 +506,11 @@ def test_an_unexpected_failure_is_answered_not_fatal(dataset, monkeypatch):
     stdout = io.StringIO()
     gs.serve(stdin, stdout, gs.EngineState())
     first, second = [json.loads(line) for line in stdout.getvalue().splitlines()]
-    assert first == {"id": 1, "ok": False, "error": "RuntimeError: MPS backend out of memory"}
+    assert first["id"] == 1 and first["ok"] is False
+    # Where it happened: the engine's own line in the message, the whole traceback in the log.
+    assert re.fullmatch(r"RuntimeError: MPS backend out of memory \(gui_server\.py:\d+\)", first["error"])
+    log = capsys.readouterr().err
+    assert "Traceback" in log and "in boom" in log
     assert second["ok"] is True
 
 

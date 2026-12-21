@@ -3,10 +3,11 @@
 A CNN feature sees a wide neighbourhood, so a defect of a few pixels shows up as
 a hill several times its size. The judgement stays the CNN's; each region it
 reports keeps only the pixels a pixel-level method also flags (its "focus":
-map >= its own auto threshold), or stays whole when that method flags none of
-them. Which method narrows best, or none, depends on the parts (it helps on
-printed boards, hurts on screws): it is chosen per dataset without defect
-images, by the IoU on synthetic defects pasted into held-out training images.
+map >= its own auto threshold), or stays whole when that method flags too few of
+them (``base.FOCUS_SHARE``). Which method narrows best, or none, depends on the
+parts (it helps on printed boards, hurts on screws): it is chosen per dataset
+without defect images, by the IoU on synthetic defects pasted into held-out
+training images.
 Measured in TASKS.md.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from methods.base import _label_regions, defect_mask
+from methods.base import _label_regions, defect_mask, narrow_labels
 from methods.preprocess import foreground_mask
 
 #: Pixel-level methods tried for narrowing.
@@ -35,16 +36,16 @@ PLACEMENT_TRIES = 20
 SHIFT = (0.08, 0.2)
 
 
-def refine_regions(mask: np.ndarray, focus: Optional[np.ndarray]) -> np.ndarray:
-    """Each connected region of ``mask`` narrowed to its ``focus`` pixels; whole if it has none."""
+def refine_regions(mask: np.ndarray, focus: Optional[np.ndarray], min_area: int) -> np.ndarray:
+    """Each connected region of ``mask`` narrowed to its ``focus`` pixels; whole if it has too few of them.
+
+    ``mask`` holds the regions of at least ``min_area`` pixels (``defect_mask``).
+    """
     mask = np.asarray(mask, dtype=bool)
     if focus is None:
         return mask.copy()
-    focus = np.asarray(focus, dtype=bool)
     labels, count, _ = _label_regions(mask)
-    narrowed = np.bincount(labels[mask & focus], minlength=count + 1) > 0
-    narrowed[0] = False
-    return np.where(narrowed[labels], mask & focus, mask)
+    return narrow_labels(labels, count, focus, min_area) > 0
 
 
 def _box(rng: np.random.Generator) -> Tuple[int, int]:
@@ -121,7 +122,7 @@ def choose_refiner(
     for mid in candidates:
         ref = registry[mid]().fit_calibrate(fit_part, min_area=min_area, allowed_fpr=allowed_fpr)
         focus = [m >= ref.auto_threshold_ for m in ref.anomaly_maps(x)]
-        scores[mid] = float(np.mean([_iou(refine_regions(r, f), t) for r, f, t in zip(regions, focus, truth)]))
+        scores[mid] = float(np.mean([_iou(refine_regions(r, f, min_area), t) for r, f, t in zip(regions, focus, truth)]))
     best = max(candidates, key=lambda k: scores[k])
     choice = best if scores[best] > scores["none"] + MARGIN else None
     return choice, {k: round(v, 4) for k, v in scores.items()}

@@ -73,11 +73,6 @@ function thresholdMask(map: ScoreMap, threshold: number): Uint8Array {
   return out;
 }
 
-function anyRegion(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity): boolean {
-  const { areas } = labelRegions(thresholdMask(map, threshold), map.width, map.height, conn);
-  return areas.some((a, i) => i > 0 && a >= minArea);
-}
-
 /** One box per connected region of >= minArea pixels scoring >= threshold, largest first. */
 export function extractBBoxes(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity = 8): BBox[] {
   const { width, height, data } = map;
@@ -236,6 +231,15 @@ export function normalBound(scores: number[], allowedFpr: number): number | null
   return mean + normalQuantile(1 - Math.max(allowedFpr, MIN_TAIL)) * sd;
 }
 
+/** `autoThreshold` from the normal maps' region scores (all of them, in any order). */
+export function thresholdFromScores(scores: number[], allowedFpr = 0): number {
+  if (scores.length === 0) return 0.5;
+  const kept = [...scores].sort((a, b) => b - a).slice(allowedNgCount(allowedFpr, scores.length));
+  const bound = scores.length <= SMALL_CALIBRATION ? normalBound(kept, allowedFpr) : null;
+  const threshold = Math.max(kept[0], bound ?? -Infinity);
+  return round6(Math.min(0.99, Math.max(0.05, threshold + 1e-6)));
+}
+
 /**
  * Smallest threshold at which the normal maps are OK, clipped to [0.05, 0.99].
  * With `allowedFpr` > 0, up to floor(allowedFpr * n) of the n maps may be NG; with
@@ -247,10 +251,7 @@ export function autoThreshold(normalMaps: ScoreMap[], minArea: number, allowedFp
   if (normalMaps.length === 0) return 0.5;
   const allowedNg = allowedNgCount(allowedFpr, normalMaps.length);
   if (normalMaps.length <= SMALL_CALIBRATION) {
-    const scores = normalMaps.map((m) => regionScore(m, minArea)).sort((a, b) => b - a);
-    const kept = scores.slice(allowedNg);
-    const threshold = Math.max(kept[0], normalBound(kept, allowedFpr) ?? -Infinity);
-    return round6(Math.min(0.99, Math.max(0.05, threshold + 1e-6)));
+    return thresholdFromScores(normalMaps.map((m) => regionScore(m, minArea)), allowedFpr);
   }
   // The threshold sits on the (allowedNg + 1)-th highest region score. A map's region
   // score never exceeds its highest pixel: search the maps with the highest peaks
@@ -287,14 +288,14 @@ export interface Judgement {
 /**
  * OK / NG and the defect regions at `threshold` and `minArea`. With a `focus` (CNN
  * methods, methods/refine.py) each region is narrowed to its focus pixels, or kept
- * whole when it has none; the verdict still comes from the regions as found.
+ * whole when it has too few (`FOCUS_SHARE`); the verdict still comes from the regions as found.
  */
 export function judge(map: ScoreMap, threshold: number, minArea: number, focus: ArrayLike<number> | null = null): Judgement {
   const raw = thresholdMask(map, threshold);
   const { labels, areas } = labelRegions(raw, map.width, map.height, 8);
   const mask = new Uint8Array(raw.length);
   for (let i = 0; i < mask.length; i++) mask[i] = labels[i] > 0 && areas[labels[i]] >= minArea ? 1 : 0;
-  const bboxes = focus ? narrow(map, labels, areas.length, mask, focus) : extractBBoxes(map, threshold, minArea);
+  const bboxes = focus ? narrow(map, labels, areas.length, mask, focus, minArea) : extractBBoxes(map, threshold, minArea);
   let maxScore = 0;
   for (let i = 0; i < map.data.length; i++) maxScore = Math.max(maxScore, map.data[i]);
   return {
@@ -306,15 +307,19 @@ export function judge(map: ScoreMap, threshold: number, minArea: number, focus: 
   };
 }
 
-/** Narrow each region of `mask` to its `focus` pixels (in place); the boxes of what is left. */
-function narrow(map: ScoreMap, labels: Int32Array, count: number, mask: Uint8Array, focus: ArrayLike<number>): BBox[] {
-  const focused = new Uint8Array(count);
-  for (let i = 0; i < mask.length; i++) if (mask[i] && focus[i]) focused[labels[i]] = 1;
+/** A region narrows only to at least this share of the min area (same as in methods/base.py). */
+const FOCUS_SHARE = 0.75;
+
+/** Narrow each region of `mask` with enough `focus` pixels to them (in place); the boxes of what is left. */
+function narrow(map: ScoreMap, labels: Int32Array, count: number, mask: Uint8Array, focus: ArrayLike<number>, minArea: number): BBox[] {
+  const focused = new Int32Array(count);
+  for (let i = 0; i < mask.length; i++) if (mask[i] && focus[i]) focused[labels[i]]++;
+  const enough = Math.max(1, FOCUS_SHARE * minArea);
   const boxes = new Map<number, { x0: number; y0: number; x1: number; y1: number; area: number; max: number }>();
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
     const l = labels[i];
-    if (focused[l] && !focus[i]) {
+    if (focused[l] >= enough && !focus[i]) {
       mask[i] = 0;
       continue;
     }

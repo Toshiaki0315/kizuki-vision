@@ -124,3 +124,16 @@ def test_anomaly_map_is_clipped_public_score_map():
     amap[0, 0] = np.nan
     out = _FixedMapDetector(amap).anomaly_map(np.zeros((8, 8, 3)))
     assert out[0, 0] == 0.0 and out[1, 1] == 1.0
+
+
+def test_bboxes_with_a_focus_stay_one_per_region():
+    m = _mask()
+    m[2:8, 2:12] = True       # area 60, narrowed to two separate pieces
+    m[12:18, 12:18] = True    # area 36, one focus pixel: kept whole
+    focus = _mask()
+    focus[2:8, 2:4] = True
+    focus[2:8, 10:12] = True
+    focus[12, 12] = True
+    boxes = extract_bboxes(m, min_area=20, score_map=np.where(focus, 0.6, 0.9), focus=focus)
+    assert [(b["x"], b["y"], b["w"], b["h"], b["area"]) for b in boxes] == [(12, 12, 6, 6, 36), (2, 2, 10, 6, 24)]
+    assert boxes[1]["max_score"] == 0.6

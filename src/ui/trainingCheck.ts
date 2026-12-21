@@ -67,6 +67,11 @@ export function trainingInputs(trusted: Session[]) {
     }));
 }
 
+/** A what-if fit that is running (an object of its own, to tell one run from the next). */
+class Pending {
+  readonly pending = true; // keeps the type apart from a FitResult
+}
+
 export class TrainingCheck {
   /** Ranks by the current method or by all analysed (trusted) methods. */
   private scope: "method" | "all" = "method";
@@ -74,11 +79,12 @@ export class TrainingCheck {
   private selected: string | null = null;
   /** Training images of the current dataset and options, fetched when the check is opened. */
   private images: { key: string; images: TrainImage[] } | null = null;
-  private loading: string | null = null;
+  /** Running requests for training images by options key; one taken out (`forget`) is ignored when it arrives. */
+  private readonly loading = new Map<string, object>();
   /** Options key whose training images failed to load: not retried until the tab is opened again. */
   private failed: string | null = null;
   /** Exact what-if fits: the current fit with one more training image left out. */
-  private readonly whatIf = new Map<string, FitResult | "pending" | "error">();
+  private readonly whatIf = new Map<string, FitResult | Pending | "error">();
 
   constructor(private readonly host: TrainingHost) {}
 
@@ -97,12 +103,13 @@ export class TrainingCheck {
     this.selected = null;
   }
 
-  /** The dataset's files changed: forget its training images and what-if fits. */
-  reset(): void {
-    this.selected = null;
-    this.images = null;
-    this.failed = null;
-    this.whatIf.clear();
+  /** The files of `datasetPath` changed: drop its training images and what-if fits, running ones too. */
+  forget(datasetPath: string): void {
+    const own = (key: string | undefined | null) => key?.startsWith(`${datasetPath}|`) ?? false;
+    if (own(this.images?.key)) this.images = null;
+    if (own(this.failed)) this.failed = null;
+    for (const key of [...this.loading.keys()]) if (own(key)) this.loading.delete(key);
+    for (const key of [...this.whatIf.keys()]) if (JSON.parse(key)[0] === datasetPath) this.whatIf.delete(key);
   }
 
   private get key(): string {
@@ -113,18 +120,21 @@ export class TrainingCheck {
   /** Fetch the training images for the check (once per dataset and options). */
   private async load(): Promise<void> {
     const key = this.key;
-    if (this.images?.key === key || this.loading === key || this.failed === key) return;
-    this.loading = key;
+    if (this.images?.key === key || this.loading.has(key) || this.failed === key) return;
+    const request = {};
+    this.loading.set(key, request);
+    const current = () => this.loading.get(key) === request;
     try {
       const { datasetPath, options } = this.host.current();
       const images = await this.host.engine.trainImages(datasetPath, options);
-      if (this.key === key) this.images = { key, images };
+      if (current() && this.key === key) this.images = { key, images };
     } catch (e) {
+      if (!current()) return;
       // Redrawing would ask again at once, and again: remember the failure instead.
       this.failed = key;
       if (this.key === key) this.host.setError(e);
     } finally {
-      if (this.loading === key) this.loading = null;
+      if (current()) this.loading.delete(key);
     }
     this.host.update();
   }
@@ -277,7 +287,7 @@ export class TrainingCheck {
   /** "a → b" once the exact what-if fit is in, else a button that starts it. */
   private whatIfValue(s: Session, image: string): Node {
     const got = this.whatIf.get(this.whatIfKey(image));
-    if (got === "pending") return h("span", { class: "muted" }, this.t("trainWithoutRunning"));
+    if (got instanceof Pending) return h("span", { class: "muted" }, this.t("trainWithoutRunning"));
     if (got && got !== "error") {
       const before = s.autoThreshold();
       const after = s.autoThresholdOf(got);
@@ -296,14 +306,18 @@ export class TrainingCheck {
     const key = this.whatIfKey(image);
     const { datasetPath, methodId, options } = this.host.current();
     const opts = { ...options, exclude: toggled(this.host.exclusions(), image) };
-    this.whatIf.set(key, "pending");
+    const run = new Pending();
+    this.whatIf.set(key, run);
     this.host.update();
+    let outcome: FitResult | "error";
     try {
-      this.whatIf.set(key, await this.host.engine.fit(methodId, datasetPath, opts));
+      outcome = await this.host.engine.fit(methodId, datasetPath, opts);
     } catch (e) {
-      this.whatIf.set(key, "error");
+      outcome = "error";
       console.error(e);
     }
+    if (this.whatIf.get(key) !== run) return; // the files changed meanwhile
+    this.whatIf.set(key, outcome);
     this.host.update();
   }
 }

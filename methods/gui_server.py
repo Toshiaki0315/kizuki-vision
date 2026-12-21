@@ -22,6 +22,7 @@ import io
 import json
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
@@ -368,6 +369,14 @@ COMMANDS = {
 }
 
 
+def _describe(exc: Exception) -> str:
+    """An unexpected exception with the engine's own line it came from, e.g. ``KeyError: 'x' (refine.py:12)``."""
+    here = Path(__file__).resolve().parent
+    own = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).resolve().parent == here]
+    where = f" ({Path(own[-1].filename).name}:{own[-1].lineno})" if own else ""
+    return f"{type(exc).__name__}: {exc}{where}"
+
+
 def handle(req: Any, state: EngineState) -> Dict[str, Any]:
     """Answer one request. Whatever a command raises becomes ``ok: false``: the
     process, and the fitted detectors it caches, outlive a failed request."""
@@ -382,7 +391,8 @@ def handle(req: Any, state: EngineState) -> Dict[str, Any]:
     except (RequestError, ValueError, OSError) as exc:
         return {"id": rid, "ok": False, "error": str(exc)}
     except Exception as exc:  # e.g. PyTorch's RuntimeError, PIL's DecompressionBombError, MemoryError
-        return {"id": rid, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        traceback.print_exc(file=sys.stderr)
+        return {"id": rid, "ok": False, "error": _describe(exc)}
 
 
 def serve(stdin: TextIO, stdout: TextIO, state: Optional[EngineState] = None) -> None:

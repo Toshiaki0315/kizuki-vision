@@ -203,6 +203,15 @@ describe("Session", () => {
     expect(s.setsAutoThreshold(1)).toBe(false);
   });
 
+  it("names one image as setting the auto threshold when few images spread it", () => {
+    // Ten images: the fitted bound moves with every high score, but one moves it most.
+    const values = [0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.2, 0.21, 0.22];
+    const s = new Session({ ...result, fit: { ...result.fit, calibration_maps: values.map(flat) } }, 1);
+    const lowers = values.filter((_, i) => s.autoThresholdWithout(i) < s.autoThreshold() - 1e-9);
+    expect(lowers.length).toBeGreaterThan(1);
+    expect(values.filter((_, i) => s.setsAutoThreshold(i))).toEqual([0.22]);
+  });
+
   it("computes the auto threshold of another fit with its own settings", () => {
     const s = new Session(result, 1);
     const other = { ...result.fit, calibration_maps: [flat(0.3), ...Array.from({ length: 20 }, () => flat(0.1))] };

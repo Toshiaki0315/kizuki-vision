@@ -64,8 +64,9 @@ interface Refs {
   revealButton: HTMLButtonElement;
 }
 
-/** What the left list shows: the test images, the training-image check or the label check. */
+/** What the main area shows. */
 type MainTab = "inspect" | "compare" | "guide";
+/** What the left list shows: the test images, the training-image check or the label check. */
 type ListMode = "test" | "train" | "labels";
 
 export class App {
@@ -97,7 +98,8 @@ export class App {
   private refs!: Refs;
   private readonly store: ResultStore;
   private compareProgress: string | null = null;
-  private compareErrors: string[] = [];
+  /** Why a method's analysis failed in a comparison, by `ResultStore.key`: not tried again on its own. */
+  private readonly compareFailures = new Map<string, string>();
   private compareToken = 0;
   /** The settings search: its progress while it runs, its outcome after. */
   private searchProgress: string | null = null;
@@ -226,18 +228,23 @@ export class App {
     if (this.mainTab !== "compare" || !this.dataset || this.loading !== null) return;
     if (this.compareProgress !== null || this.searchProgress !== null) return;
     const { path } = this.dataset;
-    if (this.methods.every((m) => this.store.get(m.id, path, this.options))) return;
-    void this.compareAll();
+    const settled = (id: string) => this.store.get(id, path, this.options) || this.compareFailures.has(this.store.key(id, path, this.options));
+    if (this.methods.every((m) => settled(m.id))) return;
+    void this.compareAll(false);
   }
 
-  private async compareAll(): Promise<void> {
+  /** Analyse the methods without figures yet; those that failed before only if `retry`. */
+  private async compareAll(retry = true): Promise<void> {
     if (!this.dataset) return;
     const token = ++this.compareToken;
     const dataset = this.dataset.path;
     const opts = this.options;
-    const missing = this.methods.map((m) => m.id).filter((id) => !this.store.get(id, dataset, opts));
+    const key = (id: string) => this.store.key(id, dataset, opts);
+    const missing = this.methods
+      .map((m) => m.id)
+      .filter((id) => !this.store.get(id, dataset, opts) && (retry || !this.compareFailures.has(key(id))));
     const name = (id: string) => this.methodName(id);
-    this.compareErrors = [];
+    for (const id of missing) this.compareFailures.delete(key(id));
     const out = await this.store.analyzeMany(
       missing,
       dataset,
@@ -254,7 +261,7 @@ export class App {
     );
     if (token !== this.compareToken) return;
     this.compareProgress = null;
-    this.compareErrors = out.errors.map((e) => `${name(e.method)} (${e.error})`);
+    for (const e of out.errors) this.compareFailures.set(key(e.method), e.error);
     this.renderCompare();
     if (this.listMode !== "test") this.update();
   }
@@ -331,7 +338,15 @@ export class App {
   private cancelCompare() {
     this.compareToken++;
     this.compareProgress = null;
-    this.compareErrors = [];
+  }
+
+  /** "method (why)" for each method whose analysis failed for what is shown. */
+  private compareErrors(): string[] {
+    return this.methods.flatMap((m) => {
+      if (this.store.get(m.id, this.dataset.path, this.options)) return [];
+      const error = this.compareFailures.get(this.store.key(m.id, this.dataset.path, this.options));
+      return error === undefined ? [] : [`${this.methodName(m.id)} (${error})`];
+    });
   }
 
   private compareRows(): CompareRow[] {
@@ -386,7 +401,8 @@ export class App {
 
   /**
    * Read the current dataset's folder again and analyse it afresh: for after
-   * images were added to or removed from it while the app was open.
+   * images were added to or removed from it while the app was open. When another
+   * dataset was picked meanwhile, only what was known about this one is dropped.
    */
   private async reloadDataset(): Promise<void> {
     if (!this.dataset || this.loading !== null) return;
@@ -400,9 +416,10 @@ export class App {
     }
     this.notices = [];
     this.store.forget(path);
-    this.training.reset();
+    this.training.forget(path);
+    for (const key of [...this.compareFailures.keys()]) if (this.store.isOf(key, path)) this.compareFailures.delete(key);
     if (this.search?.dataset === path) this.search = null;
-    this.selectDataset(path);
+    if (this.datasetPath === path) this.selectDataset(path);
   }
 
   private removeDataset() {
@@ -554,8 +571,14 @@ export class App {
       }
       for (const p of pages) p.hidden = p.dataset.tab !== tab;
     };
+    const openTab = (tab: MainTab) => {
+      showTab(tab);
+      // The chart takes its size from the page, which has none while hidden: draw it again.
+      if (tab === "inspect") this.update();
+      this.autoCompare();
+    };
     tabBar.append(
-      ...tabs.map(([tab, label]) => h("button", { class: "main-tab", role: "tab", "data-tab": tab, onclick: () => (showTab(tab), this.autoCompare()) }, this.t(label))),
+      ...tabs.map(([tab, label]) => h("button", { class: "main-tab", role: "tab", "data-tab": tab, onclick: () => openTab(tab) }, this.t(label))),
     );
 
     this.host.replaceChildren(
@@ -1121,7 +1144,7 @@ export class App {
       missing,
       analysed: rows.length,
       searchProgress: this.searchProgress,
-      errors: this.compareErrors,
+      errors: this.compareErrors(),
       onCompare: () => void this.compareAll(),
       onSearch: () => void this.searchSettings(),
       onCancelSearch: () => (this.cancelSearch(), this.renderCompare()),

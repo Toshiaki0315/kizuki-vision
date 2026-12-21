@@ -958,3 +958,101 @@ describe("App around the analysis", () => {
     expect(document.querySelector(".image-item.selected")?.textContent).toContain("ng_1.png");
   });
 });
+
+describe("races and redraws", () => {
+  const datasetShown = () => document.querySelector<HTMLSelectElement>('select[aria-label="データセット"]')!.value;
+  const compareRow = (id: string) =>
+    [...document.querySelectorAll<HTMLElement>(".compare-table tbody tr")].find((r) => r.textContent!.includes(id))!;
+  const analyses = (engine: FakeEngine, id: string) => engine.analyzeAll.mock.calls.filter((c) => c[0] === id).length;
+  /** patchcore_cnn fails; the others work. */
+  const oneFails = (e: FakeEngine) => {
+    const plain = e.analyzeAll.getMockImplementation()!;
+    e.analyzeAll.mockImplementation(async (m, d, o) => {
+      if (m === "patchcore_cnn") throw new Error("boom");
+      return plain(m, d, o);
+    });
+  };
+
+  it("stays on the dataset picked while another one is being read again, whose results are dropped", async () => {
+    let release: (v: DatasetInfo[]) => void = () => {};
+    const engine = await startApp(undefined, (e) => {
+      e.openFolder.mockImplementation(() => new Promise((r) => (release = r)));
+    });
+    await click("再読み込み");
+    await choose("データセット", OTHER.path);
+    release([DATASET]);
+    await settle();
+    expect(datasetShown()).toBe(OTHER.path);
+    const before = engine.analyzeAll.mock.calls.length;
+    await choose("データセット", DATASET.path);
+    expect(engine.analyzeAll.mock.calls.length).toBe(before + 1);
+  });
+
+  it("asks for the training images again when the dataset is read again while they load", async () => {
+    let first: (v: { image: string; input_png: string }[]) => void = () => {};
+    const engine = await startApp(undefined, (e) => {
+      e.trainImages.mockImplementationOnce(() => new Promise((r) => (first = r)));
+    });
+    await click("学習画像の点検");
+    await click("再読み込み");
+    first(TRAIN.slice(1).map((image) => ({ image, input_png: "" }))); // the files as they were
+    await settle();
+    expect(engine.trainImages).toHaveBeenCalledTimes(2);
+    expect(rows()).toHaveLength(TRAIN.length);
+  });
+
+  it("drops a what-if fit that was running when the dataset was read again", async () => {
+    let finish: () => void = () => {};
+    await startApp(undefined, (e) => {
+      const plain = e.fit.getMockImplementation()!;
+      e.fit.mockImplementationOnce((m, d, o) => new Promise((r) => (finish = () => r(plain(m, d, o)))));
+    });
+    await click("学習画像の点検");
+    await click("計算する");
+    expect(metrics()["外したときの自動閾値"]).toBe("計算中…");
+    await click("再読み込み");
+    finish();
+    await settle();
+    expect(metrics()["外したときの自動閾値"]).toBe("計算する");
+  });
+
+  it("does not try a failed method again on its own, but does when asked", async () => {
+    const engine = await startApp(undefined, oneFails);
+    await click("手法比較");
+    expect(analyses(engine, "patchcore_cnn")).toBe(1);
+    compareRow("pca_patch").click();
+    await settle();
+    expect(analyses(engine, "patchcore_cnn")).toBe(1);
+    // Still told why after a look at another dataset.
+    await choose("データセット", OTHER.path);
+    await choose("データセット", DATASET.path);
+    expect(analyses(engine, "patchcore_cnn")).toBe(2); // once per dataset
+    expect(document.querySelector(".compare-controls .error-text")?.textContent).toContain("手法 patchcore_cnn");
+    await click("残り 1 手法を解析");
+    expect(analyses(engine, "patchcore_cnn")).toBe(3);
+    await click("再読み込み");
+    expect(analyses(engine, "patchcore_cnn")).toBe(4);
+  });
+
+  it("draws the score chart at its visible width after a method change in another tab", async () => {
+    const own = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!;
+    Object.defineProperty(Element.prototype, "clientWidth", {
+      configurable: true,
+      get(this: Element) {
+        return this.closest("[hidden]") ? 0 : 800;
+      },
+    });
+    try {
+      await startApp();
+      const width = () => document.querySelector<HTMLCanvasElement>("canvas.histogram")!.width;
+      expect(width()).toBe(800);
+      await click("手法比較");
+      compareRow("pca_patch").click();
+      await settle();
+      await click("検査・スコア分析");
+      expect(width()).toBe(800);
+    } finally {
+      Object.defineProperty(Element.prototype, "clientWidth", own);
+    }
+  });
+});

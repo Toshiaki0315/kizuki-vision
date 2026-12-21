@@ -1,5 +1,5 @@
 /** Slider state for one analysis result: everything here runs without the engine. */
-import { autoThreshold, iou, judge, regionScore, type Judgement, type ScoreMap } from "./analysis";
+import { autoThreshold, iou, judge, regionScore, thresholdFromScores, type Judgement, type ScoreMap } from "./analysis";
 import type { AnalysisResult, FitResult, ImageResult } from "./engine";
 import { summarize, type Summary } from "./summary";
 
@@ -84,10 +84,14 @@ export class Session {
 
   /**
    * Whether training image `index` sets the auto threshold: leaving it out (with
-   * nothing refit) would lower it. Exact for the current maps, unlike the value after.
+   * nothing refit) would lower it, and no other image would lower it more. With few
+   * images the threshold also follows the spread of the scores, so several lower it
+   * a little. Exact for the current maps, unlike the value after.
    */
   setsAutoThreshold(index: number): boolean {
-    return this.autoThresholdWithout(index) < this.autoThreshold() - 1e-9;
+    const without = this.autoThresholdWithout(index);
+    if (without >= this.autoThreshold() - 1e-9) return false;
+    return this.normals.every((_, i) => without <= this.autoThresholdWithout(i) + 1e-9);
   }
 
   /** Auto threshold of another fit's held-out maps with this session's min area and allowed rate. */
@@ -102,9 +106,8 @@ export class Session {
    * other images' held-out maps are kept as they are, nothing is refit).
    */
   autoThresholdWithout(index: number): number {
-    return autoThreshold(
-      this.normals.filter((_, i) => i !== index),
-      this.minArea,
+    return thresholdFromScores(
+      this.calibrationScores().filter((_, i) => i !== index),
       this.allowedFpr,
     );
   }
