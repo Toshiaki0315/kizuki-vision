@@ -38,10 +38,10 @@ make dev       # デスクトップアプリを開発モードで起動 (初回�
 <データセット名>/
   train/          正常画像のみ (学習用)
   test/           評価画像。ファイル名が ok_ / ng_ で始まると正解として正解率などを計算
-  ground_truth/   (任意) 欠陥画像と同名の白黒マスク (白 = 欠陥)。IoU の計算に使用
+  ground_truth/   (任意) 欠陥画像と同名の白黒マスク (白 = 欠陥、拡張子は違ってもよい)。IoU の計算に使用
 ```
 
-画像は PNG / JPEG / BMP。サイズは自由で、解析時は縦横比を保ったまま「解析解像度 (長辺)」の画素数に縮小します (64 / 96 / 128 / 160 px、既定 64)。解像度を上げると小さな欠陥を捉えやすくなる代わりに、学習・推論と表示に時間がかかります。最小欠陥面積は解像度を変えても同じ実寸になるよう自動で換算します。
+画像は PNG / JPEG / BMP。16 ビットのグレースケールは 0〜65535 を 0〜1 として読み、写真の回転情報 (EXIF) は反映します。`.` で始まる隠しファイルは無視します。同じ名前の評価画像が無い正解マスクは使わず、画面で知らせます。サイズは自由で、解析時は縦横比を保ったまま「解析解像度 (長辺)」の画素数に縮小します (64 / 96 / 128 / 160 px、既定 64)。解像度を上げると小さな欠陥を捉えやすくなる代わりに、学習・推論と表示に時間がかかります。最小欠陥面積は解像度を変えても同じ実寸になるよう自動で換算します。
 
 ネジ検査データセット (320×240、300枚、約40MB) は次のコマンドで `samples/ネジ検査` に生成します (git 管理外)。
 
@@ -81,7 +81,7 @@ TS の判定ロジックは `methods/base.py` から生成したフィクスチ�
 | `make dmg` | `make app` と同じ `.app` を入れた配布用 `.dmg` を作成 | `src-tauri/target/release/bundle/dmg/` |
 | `make engine-bundle` | 同梱する解析エンジンだけを作る (`make app` の途中でも実行) | `src-tauri/target/engine-bundle/` |
 
-**同梱する解析エンジン**: `make app` / `make dmg` は、アプリの中 (`Contents/Resources/engine`) に解析エンジン一式を入れます (`scripts/bundle_engine.sh` と `scripts/package_app.sh`)。そのため、リポジトリも Python も無い Mac でも、アプリをコピーするだけで動きます。
+**同梱する解析エンジン**: `make app` / `make dmg` は、アプリの中 (`Contents/Resources/engine`) に解析エンジン一式を入れます (`scripts/bundle_engine.sh` と `scripts/package_app.sh`)。そのため、リポジトリも Python も無い Mac でも、アプリをコピーするだけで動きます。対応は macOS 14 以降です (同梱の PyTorch が macOS 14 以上を必要とするため)。
 - 中身: 移動しても動く Python (uv が配布する python-build-standalone、`.venv` と同じ 3.13)、`.venv` のパッケージ (pytest などのテスト用ツールは除く)、解析コード (`methods/`)、git に入っているサンプルデータ、ResNet18 の学習済み重み。
 - ビルドに必要なもの: `make setup-py` 済みの `.venv` と [uv](https://docs.astral.sh/uv/)。uv は初回だけ Python (約 20MB) をダウンロードします。
 - アプリは同梱のエンジンを優先し、無いとき (`make dev` など) はリポジトリの `.venv` を使います。環境変数 `KIZUKI_ROOT` / `KIZUKI_PYTHON` を指定すると、同梱のエンジンより優先します。

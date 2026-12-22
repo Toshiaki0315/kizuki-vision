@@ -1016,6 +1016,60 @@ describe("races and redraws", () => {
     expect(metrics()["外したときの自動閾値"]).toBe("計算する");
   });
 
+  it("shows and exports nothing of the previous method when the one switched to fails", async () => {
+    await startApp(async () => "/out", oneFails);
+    expect(rows().length).toBeGreaterThan(0);
+    await choose("手法", "patchcore_cnn");
+    expect(document.querySelector(".error")?.textContent).toContain("boom");
+    expect(rows()).toEqual([]);
+    expect(button("フォルダを選んで書き出す").disabled).toBe(true);
+    await choose("手法", "padim_lite");
+    expect(rows().length).toBeGreaterThan(0);
+    expect(button("フォルダを選んで書き出す").disabled).toBe(false);
+  });
+
+  it("exports under the method and settings shown when the export began", async () => {
+    let pick: (v: string) => void = () => {};
+    const engine = await startApp(() => new Promise<string>((r) => (pick = r)));
+    [...document.querySelectorAll("label")].find((l) => l.textContent?.includes("画像も保存"))!.querySelector("input")!.click();
+    await click("フォルダを選んで書き出す");
+    await choose("手法", "pca_patch");
+    await choose("解析解像度 (長辺)", "128");
+    pick("/out");
+    await settle();
+    expect(engine.exportCreate).toHaveBeenCalledWith("/out", expect.stringContaining("padim_lite"));
+    const files = engine.exportWrite.mock.calls.flatMap((c) => c[1] as { path: string; text?: string }[]);
+    const settings = files.find((f) => f.path === "settings.csv")!.text!;
+    expect(settings).toContain("手法 ID,padim_lite");
+    expect(settings).toContain("解析解像度 (長辺 px),64");
+  });
+
+  it("looks at the files again when a listed folder is opened again", async () => {
+    const engine = await startApp(async () => DATASET.path);
+    const before = analyses(engine, "padim_lite");
+    engine.openFolder.mockResolvedValue([{ ...DATASET, train_count: TRAIN.length + 2 }]);
+    await click("フォルダを開く…");
+    expect(analyses(engine, "padim_lite")).toBe(before + 1);
+    expect(document.querySelector(".side")?.textContent).toContain(`正常学習画像: ${TRAIN.length + 2} 枚`);
+  });
+
+  it("looks at the files again when a folder is taken off the list and opened again", async () => {
+    const added: DatasetInfo = { ...DATASET, name: "追加", path: "/q/追加" };
+    const engine = await startApp(async () => "/q", (e) => e.openFolder.mockResolvedValue([added]));
+    const ofAdded = () => engine.analyzeAll.mock.calls.filter((c) => c[1] === added.path).length;
+    await click("フォルダを開く…");
+    await click("一覧から外す");
+    await click("フォルダを開く…");
+    expect(ofAdded()).toBe(2);
+  });
+
+  it("names the masks that belong to no test image", async () => {
+    await startApp(undefined, (e) => e.listDatasets.mockResolvedValue([{ ...DATASET, unmatched_masks: ["ng_8.png", "ng_9.png"] }]));
+    const note = [...document.querySelectorAll(".side .notice")].map((n) => n.textContent).join();
+    expect(note).toContain("2 枚");
+    expect(note).toContain("ng_8.png");
+  });
+
   it("does not try a failed method again on its own, but does when asked", async () => {
     const engine = await startApp(undefined, oneFails);
     await click("手法比較");

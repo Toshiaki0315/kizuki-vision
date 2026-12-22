@@ -4,6 +4,7 @@
   "dataset": "データセット",
   "trainCount": "正常学習画像: {n} 枚",
   "testCount": "評価画像: {n} 枚",
+  "unmatchedMasks": "同じ名前の評価画像が無い正解マスクが {n} 枚あります (使いません): {names}",
   "method": "手法",
   "imageList": "評価画像",
   "viewPanel": "検査ビュー",

@@ -123,7 +123,9 @@ mkdir -p "$OUT/samples"
 cp "$WEIGHTS" "$OUT/torch/hub/checkpoints/"
 
 # The app is signed: nothing may be written into it later, so compile now.
-"$PY" -m compileall -q -j 0 "$OUT/methods" "$STDLIB" >/dev/null 2>&1 || true
+# Unchecked: package_app.sh copies the engine, which changes the .py times, and
+# Python would ignore (and never rewrite) .pyc files that go by those times.
+"$PY" -m compileall -q -j 0 --invalidation-mode unchecked-hash "$OUT/methods" "$STDLIB" >/dev/null 2>&1 || true
 
 if [ -z "${KIZUKI_BUNDLE_SKIP_CHECK:-}" ]; then
   say "確認 / check"

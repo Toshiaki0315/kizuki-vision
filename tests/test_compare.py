@@ -321,3 +321,21 @@ def test_iou_uses_the_regions_narrowed_to_the_detector_focus(monkeypatch):
     assert m["mean_iou"] < plain["mean_iou"]
     # The verdicts and the threshold-free metrics do not change.
     assert m["accuracy"] == plain["accuracy"] and m["pixel_auroc"] == plain["pixel_auroc"]
+
+
+def test_pair_masks_matches_by_name_without_the_extension():
+    images = ["ng_a.jpg", "ng_b.png", "ng_c.png", "ng_c.jpg", "ok_0.png"]
+    pairs, unmatched = compare.pair_masks(images, ["ng_a.png", "ng_b.png", "ng_c.png", "ng_z.png"])
+    # The mask with the very same file name belongs to that image only.
+    assert pairs == {"ng_a.jpg": "ng_a.png", "ng_b.png": "ng_b.png", "ng_c.png": "ng_c.png"}
+    assert unmatched == ["ng_z.png"]
+    assert compare.pair_masks(images, []) == ({}, [])
+
+
+def test_load_masks_keys_by_image_and_skips_hidden_files(tmp_path):
+    from PIL import Image
+    Image.fromarray(np.full((8, 8), 255, np.uint8)).save(tmp_path / "ng_a.png")
+    Image.fromarray(np.full((8, 8), 255, np.uint8)).save(tmp_path / "ng_z.png")
+    (tmp_path / "._ng_a.png").write_bytes(b"\x00\x05\x16\x07")
+    masks = compare.load_masks(str(tmp_path), size=8, image_names=["ng_a.jpg"])
+    assert list(masks) == ["ng_a.jpg"] and masks["ng_a.jpg"].all()

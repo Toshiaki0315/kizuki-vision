@@ -526,3 +526,33 @@ def test_a_request_that_is_not_an_object_is_an_error():
     first, second = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert first["id"] is None and first["ok"] is False and "object" in first["error"]
     assert second["ok"] is True
+
+
+def test_hidden_files_are_not_images(dataset):
+    for sub in ("train", "test", "ground_truth"):
+        (dataset / sub / "._ok_00.png").write_bytes(b"\x00\x05\x16\x07")
+    info = gs.describe_dataset(dataset)
+    assert info["train_count"] == 4 and len(info["test"]) == 3
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset))
+    assert res["ok"], res.get("error")
+
+
+def test_mask_of_another_image_format_is_used(dataset):
+    (dataset / "ground_truth" / "ng_99.png").write_bytes((dataset / "ground_truth" / "ng_00.png").read_bytes())
+    ng = dataset / "test" / "ng_00.png"
+    Image.open(ng).save(ng.with_suffix(".jpg"), quality=95)
+    ng.unlink()
+    assert gs.describe_dataset(dataset)["unmatched_masks"] == ["ng_99.png"]
+    res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset))["result"]
+    by_name = {i["image"]: i for i in res["images"]}
+    assert by_name["ng_00.jpg"]["gt_mask"] is not None
+    assert res["pixel_auroc"] is not None
+
+
+def test_source_aspect_follows_the_exif_orientation(dataset):
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    for p in (dataset / "test").iterdir():
+        p.unlink()
+    Image.new("RGB", (40, 20)).save(dataset / "test" / "ok_a.jpg", exif=exif)
+    assert gs._source_aspect(dataset) == 0.5

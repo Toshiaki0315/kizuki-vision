@@ -4,6 +4,7 @@
   "dataset": "Dataset",
   "trainCount": "Normal train: {n} images",
   "testCount": "Eval samples: {n} images",
+  "unmatchedMasks": "{n} ground-truth masks have no test image of the same name (not used): {names}",
   "method": "Method",
   "imageList": "Eval images",
   "viewPanel": "Inspection View",

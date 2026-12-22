@@ -213,7 +213,11 @@ export class App {
       this.renderCompare();
       this.autoCompare();
     } catch (e) {
-      if (token === this.token) this.setError(e);
+      if (token !== this.token) return;
+      // The results on screen are another method's or setting's: not under this one's name.
+      this.session = null;
+      this.setError(e);
+      this.renderShell();
     }
   }
 
@@ -392,6 +396,8 @@ export class App {
     try {
       const added = await this.catalog.open(folder);
       this.notices = [];
+      // Listed before, now or earlier: its files may have changed since.
+      for (const e of added) this.forgetResults(e.info.path);
       this.selectDataset(added[0].info.path);
     } catch (e) {
       this.notices = [this.t("folderOpenFailed", { path: folder, error: String(e) })];
@@ -415,11 +421,16 @@ export class App {
       return;
     }
     this.notices = [];
+    this.forgetResults(path);
+    if (this.datasetPath === path) this.selectDataset(path);
+  }
+
+  /** Drop everything known about the files of the dataset at `path`: results, training images, failures. */
+  private forgetResults(path: string): void {
     this.store.forget(path);
     this.training.forget(path);
     for (const key of [...this.compareFailures.keys()]) if (this.store.isOf(key, path)) this.compareFailures.delete(key);
     if (this.search?.dataset === path) this.search = null;
-    if (this.datasetPath === path) this.selectDataset(path);
   }
 
   private removeDataset() {
@@ -431,21 +442,24 @@ export class App {
   private async exportResults(): Promise<void> {
     const s = this.session;
     if (!s || this.exporting) return;
+    // What `s` was analysed with, as of now: another method or setting may be picked meanwhile.
+    const methodId = s.result.fit.method;
+    const { dataset, size, preprocess } = this;
+    const compared = this.compareRows();
+    const tr = (k: MessageKey) => this.t(k);
+    const methodName = (id: string) => this.methodName(id);
+    const checks = this.checkFiles(s, methodName, tr);
     const dir = await this.pickFolder();
     if (!dir) return;
     this.exporting = true;
     this.exportFolder = null;
     const at = new Date();
-    const tr = (k: MessageKey) => this.t(k);
-    const methodName = (id: string) => this.methodName(id);
     // Snapshot now: sliders may move while the images are written.
-    const methodId = this.methodId;
-    const dataset = this.dataset;
     const evals = s.evaluateAll();
     const scores = s.imageScores();
     const caption = { method: methodName(methodId), threshold: s.threshold };
     const total = this.exportImages ? evals.length : 0;
-    const settings = { dataset: dataset.name, datasetPath: dataset.path, method: methodName(methodId), methodId, size: this.size, preprocess: this.preprocess, session: s, exportedAt: at };
+    const settings = { dataset: dataset.name, datasetPath: dataset.path, method: methodName(methodId), methodId, size, preprocess, session: s, exportedAt: at };
     const out = await runExport(
       this.engine,
       {
@@ -453,9 +467,9 @@ export class App {
         folderName: exportFolderName(dataset.name, methodId, at),
         tables: [
           { path: "images.csv", text: toCsv(imageTable(s, tr)) },
-          { path: "comparison.csv", text: toCsv(comparisonTable(this.compareRows(), methodName, tr)) },
+          { path: "comparison.csv", text: toCsv(comparisonTable(compared, methodName, tr)) },
           { path: "settings.csv", text: toCsv(settingsTable(settings, tr)) },
-          ...this.checkFiles(s, methodName, tr),
+          ...checks,
         ],
         images: total,
         image: (i) => imageFile(this.t, evals[i], i, total, { ...caption, score: scores[i].score }, s.result.aspect ?? 1),
@@ -720,9 +734,16 @@ export class App {
             h("div", {}, this.t("trainCount", { n: d.train_count })),
             h("div", {}, this.t("testCount", { n: d.test.length })),
             ...(fit ? [h("div", {}, this.t("analysisSize", { w: fit.width, h: fit.height }))] : []),
+            ...(d.unmatched_masks?.length ? [this.unmatchedMasks(d.unmatched_masks)] : []),
           ]
         : [h("div", { class: "notice" }, this.t("noDatasetsHint"))]),
     );
+  }
+
+  /** Masks that are not used, because no test image has their name: the first few by name. */
+  private unmatchedMasks(names: string[]): HTMLElement {
+    const shown = names.slice(0, 3).join(", ") + (names.length > 3 ? ", …" : "");
+    return h("div", { class: "notice", title: names.join("\n") }, this.t("unmatchedMasks", { n: names.length, names: shown }));
   }
 
   private resolutionField(): HTMLElement {

@@ -31,10 +31,10 @@ import numpy as np
 from PIL import Image
 
 from methods.base import CALIBRATION_STRATEGIES
-from methods.compare import expected_label, load_masks, pixel_auroc
+from methods.compare import expected_label, load_masks, pair_masks, pixel_auroc
 from methods.preprocess import PREPROCESSING, apply as preprocess_image
 from methods.registry import discover_methods, list_method_metadata
-from methods.run_method import IMAGE_EXTS, load_folder
+from methods.run_method import image_files, image_size, load_folder
 
 DEFAULT_SIZE = 64
 MIN_SIZE, MAX_SIZE = 8, 512
@@ -114,7 +114,7 @@ def _dataset_dir(path: str) -> Path:
 
 
 def _image_names(folder: Path) -> List[str]:
-    return sorted(p.name for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS)
+    return [p.name for p in image_files(folder)]
 
 
 def _is_dataset(path: Path) -> bool:
@@ -122,12 +122,16 @@ def _is_dataset(path: Path) -> bool:
 
 
 def describe_dataset(d: Path) -> Dict[str, Any]:
+    test = _image_names(d / "test")
+    masks = _image_names(d / "ground_truth") if (d / "ground_truth").is_dir() else []
     return {
         "name": d.name,
         "path": str(d),
         "train_count": len(_image_names(d / "train")),
         "has_ground_truth": (d / "ground_truth").is_dir(),
-        "test": [{"name": n, "expected": expected_label(n)} for n in _image_names(d / "test")],
+        # Masks no test image has the name of: they are not used, and the GUI says so.
+        "unmatched_masks": pair_masks(test, masks)[1],
+        "test": [{"name": n, "expected": expected_label(n)} for n in test],
     }
 
 
@@ -201,7 +205,7 @@ def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -
     if not train:
         raise RequestError(f"No training images in: {root / 'train'}")
     test = load_folder(str(root / "test"), (width, height))
-    masks = load_masks(str(root / "ground_truth"), (width, height))
+    masks = load_masks(str(root / "ground_truth"), (width, height), [name for name, _ in test])
     if preprocess != "none":
         # Ground-truth masks move with their image; the GUI shows the preprocessed images.
         train = [(name, preprocess_image(preprocess, img)[0]) for name, img in train]
@@ -290,8 +294,8 @@ def _source_aspect(root: Path) -> float:
     for folder in (root / "test", root / "train"):
         names = _image_names(folder)
         if names:
-            with Image.open(folder / names[0]) as im:
-                return round(im.width / im.height, 6)
+            width, height = image_size(folder / names[0])
+            return round(width / height, 6)
     return 1.0
 
 

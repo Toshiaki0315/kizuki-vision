@@ -152,3 +152,26 @@ def test_runs_every_method_on_the_committed_sample(setup):
     assert r.returncode != 0
     assert "動かない手法" in r.stderr
 
+
+
+def test_compiled_files_stay_valid_after_the_app_copies_them(setup):
+    # package_app.sh copies the engine, which changes the .py times: .pyc files checked
+    # against those times would be ignored, and every start would compile again.
+    repo, out, env = setup
+    assert run(repo, env).returncode == 0
+    compiled = [line for line in Path(env["FAKE_LOG"]).read_text().splitlines() if "compileall" in line]
+    assert compiled and all("--invalidation-mode unchecked-hash" in line for line in compiled)
+
+
+def test_app_asks_for_the_macos_its_packages_need():
+    """The app must not install on a macOS older than the bundled PyTorch runs on."""
+    import json
+    import re
+    from importlib.metadata import distribution
+
+    conf = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text())
+    minimum = tuple(int(v) for v in conf["bundle"]["macOS"]["minimumSystemVersion"].split("."))
+    tags = re.findall(r"macosx_(\d+)_(\d+)", distribution("torch").read_text("WHEEL") or "")
+    if not tags:
+        pytest.skip("torch here is not a macOS build")
+    assert minimum >= max((int(a), int(b)) for a, b in tags)

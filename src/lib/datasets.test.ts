@@ -116,11 +116,46 @@ describe("DatasetCatalog", () => {
     e.openFolder.mockResolvedValueOnce([more]);
     expect(await c.refresh("/repo/samples/S1")).toEqual(more);
     expect(e.openFolder).toHaveBeenLastCalledWith("/repo/samples/S1");
-    expect(c.entries).toEqual([{ info: more, source: "samples", folder: null }]);
+    expect(c.entries).toEqual([{ info: more, source: "samples", folders: [] }]);
     // No longer a dataset (train/ was removed, say): the entry stays as it was.
     e.openFolder.mockResolvedValueOnce([]);
     await expect(c.refresh("/repo/samples/S1")).rejects.toThrow();
     expect(c.entries[0].info).toEqual(more);
     await expect(c.refresh("/unknown")).rejects.toThrow();
+  });
+
+  it.each([
+    [["/many", "/many/A"]],
+    [["/many/A", "/many"]],
+  ])("keeps a removed dataset off the list after a restart, opened as %j", async (folders) => {
+    const storage = memory();
+    const cat = new DatasetCatalog(engine(), storage);
+    await cat.load("/repo/samples");
+    for (const f of folders) await cat.open(f);
+    cat.remove("/many/A");
+    const next = new DatasetCatalog(engine(), storage);
+    await next.load("/repo/samples");
+    for (const c of [cat, next]) expect(c.entries.map((e) => e.info.path)).toEqual(["/repo/samples/S1"]);
+  });
+
+  it("keeps a dataset opened by itself when the folder around it is removed", async () => {
+    const storage = memory();
+    const cat = new DatasetCatalog(engine(), storage);
+    await cat.load("/repo/samples");
+    await cat.open("/many");
+    await cat.open("/many/A");
+    cat.remove("/many/B");
+    expect(cat.entries.map((e) => e.info.path)).toEqual(["/repo/samples/S1", "/many/A"]);
+    expect(readSavedFolders(storage)).toEqual(["/many/A"]);
+  });
+
+  it("takes over what a folder opened again holds now", async () => {
+    const e = engine();
+    const cat = new DatasetCatalog(e, memory());
+    await cat.load("/repo/samples");
+    await cat.open("/x/Mine");
+    e.openFolder.mockResolvedValueOnce([{ ...ds("/x/Mine"), train_count: 7 }]);
+    expect((await cat.open("/x/Mine"))[0].info.train_count).toBe(7);
+    expect(cat.entries).toHaveLength(2);
   });
 });

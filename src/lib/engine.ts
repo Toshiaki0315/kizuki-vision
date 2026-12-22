@@ -32,6 +32,8 @@ export interface DatasetInfo {
   path: string;
   train_count: number;
   has_ground_truth: boolean;
+  /** Files in ground_truth/ that no test image has the name of: not used. */
+  unmatched_masks?: string[];
   test: { name: string; expected: "OK" | "NG" | null }[];
 }
 

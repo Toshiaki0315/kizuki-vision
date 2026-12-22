@@ -24,7 +24,7 @@ import numpy as np
 from methods.base import CALIBRATION_STRATEGIES, defect_mask
 from methods.refine import refine_regions
 from methods.registry import discover_methods
-from methods.run_method import IMAGE_EXTS, Size, load_folder, resize_to
+from methods.run_method import Size, image_files, load_folder, resize_to
 
 _LABEL_RE = re.compile(r"^(ok|ng)(?=[_\-.\s\d]|$)", re.IGNORECASE)
 
@@ -89,16 +89,41 @@ def iou(pred: np.ndarray, gt: np.ndarray) -> Optional[float]:
     return round(float(np.logical_and(pred, gt).sum() / union), 4)
 
 
-def load_masks(folder: str, size: Size = 64) -> Dict[str, np.ndarray]:
-    """Load ground-truth masks (white = defect) keyed by file name, resized with nearest neighbour."""
-    from PIL import Image
+def pair_masks(image_names: Sequence[str], mask_names: Sequence[str]) -> Tuple[Dict[str, str], List[str]]:
+    """``{image: mask}`` file names, and the masks that belong to no image.
+
+    A mask goes to the image of the same file name, else to one of the same name
+    with another extension (a PNG mask of a JPEG photo).
+    """
+    pairs = {name: name for name in image_names if name in set(mask_names)}
+    left = [m for m in mask_names if m not in pairs]
+    by_stem = {Path(m).stem: m for m in reversed(left)}  # the first one wins
+    for name in image_names:
+        if name not in pairs and Path(name).stem in by_stem:
+            pairs[name] = by_stem[Path(name).stem]
+    used = set(pairs.values())
+    return pairs, [m for m in mask_names if m not in used]
+
+
+def load_masks(
+    folder: str, size: Size = 64, image_names: Optional[Sequence[str]] = None
+) -> Dict[str, np.ndarray]:
+    """Load ground-truth masks (white = defect), resized with nearest neighbour.
+
+    Keyed by the image each belongs to (``pair_masks``) when ``image_names`` is
+    given, else by the mask's own file name.
+    """
+    from PIL import Image, ImageOps
     root = Path(folder)
     if not root.is_dir():
         return {}
+    names = [p.name for p in image_files(root)]
+    pairs = {n: n for n in names} if image_names is None else pair_masks(image_names, names)[0]
     masks = {}
-    for path in sorted(p for p in root.iterdir() if p.suffix.lower() in IMAGE_EXTS):
-        arr = np.asarray(Image.open(path).convert("L").resize(resize_to(size), Image.NEAREST))
-        masks[path.name] = arr > 127
+    for key, name in pairs.items():
+        with Image.open(root / name) as src:
+            arr = np.asarray(ImageOps.exif_transpose(src).convert("L").resize(resize_to(size), Image.NEAREST))
+        masks[key] = arr > 127
     return masks
 
 
@@ -233,7 +258,7 @@ def main() -> int:
         return _error(f"No test images in: {args.test_dir}")
 
     gt_dir = args.gt_dir or str(Path(args.test_dir).parent / "ground_truth")
-    masks = load_masks(gt_dir, args.size)
+    masks = load_masks(gt_dir, args.size, [name for name, _ in tests])
 
     method_ids = [m.strip() for m in args.methods.split(",") if m.strip()] if args.methods else None
     try:

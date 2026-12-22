@@ -8,8 +8,8 @@ type Store = { getItem(k: string): string | null; setItem(k: string, v: string):
 export interface DatasetEntry {
   info: DatasetInfo;
   source: "samples" | "added";
-  /** The folder the user opened (the dataset itself or its parent). */
-  folder: string | null;
+  /** The folders the user opened that hold it (the dataset itself, its parent, or both); none for samples. */
+  folders: string[];
 }
 
 export function readSavedFolders(storage: Pick<Store, "getItem">): string[] {
@@ -40,7 +40,7 @@ export class DatasetCatalog {
   /** Load samples and every remembered folder; returns the folders that failed to open. */
   async load(samplesRoot: string): Promise<{ path: string; error: string }[]> {
     const samples = await this.engine.listDatasets(samplesRoot).catch(() => [] as DatasetInfo[]);
-    this.entries = samples.map((info) => ({ info, source: "samples", folder: null }));
+    this.entries = samples.map((info) => ({ info, source: "samples", folders: [] }));
     const failed: { path: string; error: string }[] = [];
     for (const folder of readSavedFolders(this.storage)) {
       try {
@@ -60,13 +60,17 @@ export class DatasetCatalog {
     return added;
   }
 
-  /** Forget the folder that the dataset at `datasetPath` came from. */
+  /**
+   * Forget every opened folder that holds the dataset at `datasetPath`, so it
+   * does not come back at the next start. Datasets left without a folder go too.
+   */
   remove(datasetPath: string): void {
     const entry = this.entries.find((e) => e.info.path === datasetPath);
-    if (!entry || entry.folder === null) return;
-    const folder = entry.folder;
-    this.entries = this.entries.filter((e) => e.folder !== folder);
-    writeSavedFolders(this.storage, readSavedFolders(this.storage).filter((p) => p !== folder));
+    if (!entry || entry.source === "samples") return;
+    const gone = new Set(entry.folders);
+    for (const e of this.entries) e.folders = e.folders.filter((f) => !gone.has(f));
+    this.entries = this.entries.filter((e) => e.source === "samples" || e.folders.length > 0);
+    writeSavedFolders(this.storage, readSavedFolders(this.storage).filter((p) => !gone.has(p)));
   }
 
   /**
@@ -83,12 +87,16 @@ export class DatasetCatalog {
     return info;
   }
 
+  /** List what `folder` holds; datasets already listed take over what was found now. */
   private add(folder: string, found: DatasetInfo[]): DatasetEntry[] {
-    const known = new Set(this.entries.map((e) => e.info.path));
-    const fresh = found
-      .filter((info) => !known.has(info.path))
-      .map((info): DatasetEntry => ({ info, source: "added", folder }));
-    this.entries.push(...fresh);
+    for (const info of found) {
+      const entry = this.entries.find((e) => e.info.path === info.path);
+      if (!entry) this.entries.push({ info, source: "added", folders: [folder] });
+      else {
+        entry.info = info;
+        if (entry.source === "added") entry.folders = addPaths(entry.folders, [folder]);
+      }
+    }
     return this.entries.filter((e) => found.some((f) => f.path === e.info.path));
   }
 }
