@@ -6,6 +6,7 @@ from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetad
 
 
 class IsolationForestPatchDetector(VisualAnomalyDetectorBase):
+    COMPARES = "color"
     METADATA = VisualMethodMetadata(
         id="isolation_forest_patch",
         category="ensemble",

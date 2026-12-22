@@ -22,7 +22,7 @@ import { comparisonTable, exportFolderName, imageTable, labelCheckTable, setting
 import { thresholdFromX } from "../lib/histogram";
 import { compareControls, compareTable, nextSort, recommendation, searchResult, settingLabel, type CompareSort } from "./compareView";
 import { fmt, h, pct } from "./dom";
-import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, HIST_PAD, VIEW_SIZE } from "./draw";
+import { decodePng, drawDetected, drawHeatmap, drawHistogram, drawInput, drawPlace, HIST_PAD, VIEW_SIZE } from "./draw";
 import { failureMessage, imageFile, runExport } from "./exportRun";
 import { labelItem, legendItem, methodList, needCompare, testItem } from "./lists";
 import { appHeader, metricRow, withCi, type Tr } from "./parts";
@@ -55,6 +55,8 @@ interface Refs {
   compare: HTMLElement;
   views: { input: HTMLCanvasElement; heatmap: HTMLCanvasElement; detected: HTMLCanvasElement };
   viewTitle: HTMLElement;
+  /** The normal images the shown test image was compared with. */
+  compared: HTMLElement;
   histogram: HTMLCanvasElement;
   histogramLegend: HTMLElement;
   overlay: HTMLElement;
@@ -552,6 +554,7 @@ export class App {
       methods: h("select", { "aria-label": this.t("method") }),
       views,
       viewTitle: h("h2", {}),
+      compared: h("div", { class: "compared", hidden: true }),
       histogram,
       histogramLegend: h("div", { class: "histogram-legend" }),
       overlay: h("div", { class: "overlay", hidden: true }),
@@ -630,6 +633,7 @@ export class App {
               this.refs.viewTitle,
               h("div", { class: "views" }, view("input", "input"), view("heatmap", "heatmap"), view("detected", "detected")),
               h("label", { class: "check" }, gtToggle, " ", this.t("groundTruth"), h("span", { class: "legend gt" }), h("span", { class: "legend box" }), this.t("detected")),
+              this.refs.compared,
               h("h3", {}, this.t("histogramTitle")),
               this.refs.histogramHint,
               this.refs.histogram,
@@ -903,6 +907,7 @@ export class App {
     this.refreshStatus();
     this.renderListTabs();
     const s = this.session;
+    this.refs.compared.hidden = true; // shown again with a test image
     if (!s) return;
     this.renderSummary(s);
     if (this.listMode === "train") this.training.render(s);
@@ -1040,6 +1045,8 @@ export class App {
       drawDetected(this.refs.views.detected, input, ev.judgement.mask, ev.judgement.bboxes, this.showGt ? ev.image.gt_mask : null, aspect);
     });
 
+    this.renderCompared(s, ev, aspect);
+
     // Metrics for the selected image.
     const j = ev.judgement;
     this.refs.metrics.replaceChildren(
@@ -1053,6 +1060,43 @@ export class App {
       ...metricRow(this.t("inference"), fmt(ev.image.inference_ms, 1, " ms")),
       ...metricRow(this.t("fitTime"), fmt(s.result.fit.fit_ms, 1, " ms")),
     );
+  }
+
+  /** Which normal images the test image `ev` was judged against: one place of one image, or all of them. */
+  private renderCompared(s: Session, ev: ImageEvaluation, aspect: number) {
+    const { compares, normal_png: pngs, mean_png: mean } = s.result;
+    const { train_names: used, excluded } = s.result.fit;
+    if (!compares) return;
+    const body = this.refs.compared;
+    const near = ev.image.nearest;
+    const png = near ? pngs?.[near.image] : undefined;
+    const counts = { n: used?.length ?? 0, excluded: excluded.length ? this.t("comparedExcluded", { n: excluded.length }) : "" };
+    body.hidden = false;
+    const title = h("h3", {}, this.t("comparedTitle"));
+    const place = (caption: string) => {
+      const canvas = h("canvas", { width: VIEW_SIZE, height: VIEW_SIZE, class: "view-canvas" });
+      return { canvas, figure: h("figure", { class: "view" }, canvas, h("figcaption", {}, caption)) };
+    };
+    if (compares === "position" && mean) {
+      const average = place(this.t("comparedMean", counts));
+      body.replaceChildren(title, h("div", { class: "views" }, average.figure, h("p", { class: "hint wide" }, this.t("comparedPosition", counts))));
+      void decodePng(mean).then((input) => drawInput(average.canvas, input, aspect));
+      return;
+    }
+    if (compares !== "nearest" || !near || !png) {
+      const text = compares === "nearest" ? "comparedNone" : compares === "color" ? "comparedColor" : "comparedPosition";
+      body.replaceChildren(title, h("p", { class: "hint" }, this.t(text, counts)));
+      return;
+    }
+    const test = place(this.t("comparedAt"));
+    const normal = place(near.image);
+    body.replaceChildren(
+      title,
+      h("div", { class: "views" }, test.figure, normal.figure, h("p", { class: "hint" }, this.t("comparedNearest", counts))),
+    );
+    // New canvases each time: a late picture only reaches the ones it was meant for.
+    void decodePng(ev.image.input_png).then((input) => drawPlace(test.canvas, input, near.at, aspect));
+    void decodePng(png).then((input) => drawPlace(normal.canvas, input, near.box, aspect));
   }
 
   /** Labelled test images ranked by how many trusted methods judge them against their label. */

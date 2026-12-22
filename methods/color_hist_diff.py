@@ -6,6 +6,7 @@ from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMeta
 
 
 class ColorHistDiffDetector(VisualAnomalyDetectorBase):
+    COMPARES = "color"
     METADATA = VisualMethodMetadata(
         id="color_hist_diff",
         category="cv",

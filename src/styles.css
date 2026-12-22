@@ -76,6 +76,8 @@ select { font: inherit; color: var(--text); background: var(--bg); border: 1px s
 .view { margin: 0; }
 .view-canvas { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; background: #000; image-rendering: pixelated; display: block; }
 .view figcaption { text-align: center; color: var(--muted); margin-top: 4px; }
+.compared .hint { margin: 0; }
+.compared .wide { grid-column: span 2; }
 .check { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; color: var(--muted); }
 .legend { display: inline-block; width: 18px; height: 10px; margin: 0 4px 0 10px; }
 .legend.gt { border: 2px dashed #3fd07a; }

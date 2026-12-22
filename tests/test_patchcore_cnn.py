@@ -216,3 +216,29 @@ def test_sharpening_shrinks_the_detected_region_around_a_defect():
         assert region[31, 31], r  # the defect is still found
         areas[r] = region.sum()
     assert areas[1] < areas[0]
+
+
+def test_nearest_normal_finds_the_same_place_in_the_training_image():
+    rng = np.random.default_rng(3)
+    train = rng.random((4, 32, 32, 3))
+    det = pc.PatchcoreCnnDetector({"refine": False, "coreset_ratio": 1.0}).fit(train)
+    amap = np.zeros((32, 32))
+    amap[20, 9] = 1.0
+    near = det.nearest_normal(train[2:3], [amap])[0]
+    # A training image is its own nearest: same image, same place, the 3x3 cells a feature averages.
+    assert near["index"] == 2 and near["box"] == near["at"]
+    x, y, w, h = near["at"]
+    assert x <= 9 < x + w and y <= 20 < y + h and w == h == 3
+    assert det.nearest_normal(train[:1], [np.zeros((32, 32))]) == [None]
+
+
+def test_nearest_normal_goes_through_the_coreset():
+    train = np.random.default_rng(4).random((4, 32, 32, 3))
+    det = pc.PatchcoreCnnDetector({"refine": False, "coreset_ratio": 0.05}).fit(train)
+    amap = np.zeros((32, 32))
+    amap[0, 31] = 1.0
+    near = det.nearest_normal(train[:2], [amap, amap])
+    for n in near:
+        x, y, w, h = n["box"]
+        assert 0 <= n["index"] < 4 and 0 <= x and 0 <= y and x + w <= 32 and y + h <= 32
+        assert n["at"][0] + n["at"][2] == 32 and n["at"][1] == 0

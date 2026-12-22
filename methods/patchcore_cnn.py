@@ -12,12 +12,12 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, List, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
-from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata, peak_position
 from methods.refine import RefinedLocalization
 
 WEIGHTS_URL = "https://download.pytorch.org/models/resnet18-f37072fd.pth"
@@ -147,7 +147,20 @@ def cnn_features(images: np.ndarray, size: int):
     return torch.cat(out, dim=0)
 
 
+def cell_box(gy: int, gx: int, grid: Tuple[int, int], shape: Tuple[int, int]) -> List[int]:
+    """``[x, y, w, h]`` in image pixels of the 3x3 grid cells a patch feature averages."""
+    def span(i: int, cells: int, pixels: int) -> Tuple[int, int]:
+        lo = int(np.floor(max(i - 1, 0) * pixels / cells))
+        hi = int(np.ceil(min(i + 2, cells) * pixels / cells))
+        return lo, hi - lo
+
+    y, h = span(gy, grid[0], shape[0])
+    x, w = span(gx, grid[1], shape[1])
+    return [x, y, w, h]
+
+
 class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
+    COMPARES = "nearest"
     METADATA = VisualMethodMetadata(
         id="patchcore_cnn",
         category="deep",
@@ -253,6 +266,7 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         import torch
         self.bank_ = patches[bank_rows]
         self.owner_ = owners[bank_rows]
+        self.rows_ = bank_rows  # where each bank patch comes from: image * (gh * gw) + cell
         rng = np.random.default_rng(int(self.params["seed"]))
         total = len(patches)
         take = min(int(self.params["ref_samples"]), total)
@@ -312,6 +326,33 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         for start in range(0, len(images), step):
             maps.extend(self._maps_from_features(feats[start:start + step], images.shape[1:3]))
         return [np.clip(np.nan_to_num(m, nan=0.0), 0.0, 1.0) for m in maps]
+
+    def nearest_normal(
+        self, images: np.ndarray, maps: Sequence[np.ndarray]
+    ) -> List[Optional[Dict[str, Any]]]:
+        import torch
+        peaks = [peak_position(m) for m in maps]
+        out: List[Optional[Dict[str, Any]]] = [None] * len(peaks)
+        found = [i for i, p in enumerate(peaks) if p is not None]
+        if not found:
+            return out
+        images = np.asarray(images)
+        shape = images.shape[1:3]
+        feats = self._features(images[found])
+        grid = (int(feats.shape[1]), int(feats.shape[2]))
+        cells = [(peaks[i][0] * grid[0] // shape[0], peaks[i][1] * grid[1] // shape[1]) for i in found]  # type: ignore[index]
+        queries = torch.stack([feats[k, gy, gx] for k, (gy, gx) in enumerate(cells)])
+        # Same squared distance as ``_min_dist``.
+        d2 = (self.bank_ * self.bank_).sum(1)[None, :] - 2.0 * queries @ self.bank_.T
+        rows = self.rows_[d2.argmin(dim=1)].cpu().tolist()
+        for i, (gy, gx), row in zip(found, cells, rows):
+            index, cell = divmod(int(row), grid[0] * grid[1])
+            out[i] = {
+                "index": index,
+                "box": cell_box(*divmod(cell, grid[1]), grid, shape),
+                "at": cell_box(gy, gx, grid, shape),
+            }
+        return out
 
     def _held_out_maps(self, normal_images: np.ndarray, folds: List[np.ndarray]) -> List[np.ndarray]:
         """Score maps of held-out images; the CNN and the coreset run once for all folds.

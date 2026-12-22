@@ -65,6 +65,16 @@ export interface RefineInfo {
   scores: Record<string, number>;
 }
 
+/** Where the most anomalous place of an image was compared with a normal one. Boxes are [x, y, w, h] in map pixels. */
+export interface NearestNormal {
+  /** File name of the training image. */
+  image: string;
+  /** The place in the training image. */
+  box: [number, number, number, number];
+  /** The place in the test image. */
+  at: [number, number, number, number];
+}
+
 export interface ImageResult {
   image: string;
   expected: "OK" | "NG" | null;
@@ -74,6 +84,8 @@ export interface ImageResult {
   gt_mask: ArrayLike<number> | null;
   /** Pixels each defect region narrows to (CNN methods); null: shown as found. */
   focus_mask?: ArrayLike<number> | null;
+  /** The normal image it was compared with; null: none stands out, or the method uses all of them at once. */
+  nearest?: NearestNormal | null;
   inference_ms: number;
 }
 
@@ -91,6 +103,12 @@ export interface AnalysisResult {
   aspect?: number;
   /** Pixel AUROC against the ground-truth masks (null without masks); threshold free. */
   pixel_auroc?: number | null;
+  /** What scores compare with: the closest place of one normal image, or all of them place by place or by colour. */
+  compares?: "nearest" | "position" | "color";
+  /** Base64 PNGs of the training images named in `nearest`, by file name. */
+  normal_png?: Record<string, string>;
+  /** Base64 PNG of the average training image ("position" methods only). */
+  mean_png?: string | null;
 }
 
 type Wire<T, K extends keyof T, V> = Omit<T, K> & { [P in K]: V };
@@ -104,6 +122,10 @@ interface AnalysisWire {
   images: (Wire<ImageResult, "anomaly_map" | "gt_mask", string | null> & { focus_mask?: string | null })[];
   aspect?: number;
   pixel_auroc?: number | null;
+  compares?: "nearest" | "position" | "color";
+  normal_png?: Record<string, string>;
+  /** Base64 PNG of the average training image ("position" methods only). */
+  mean_png?: string | null;
   encoding?: { map: string; mask: string };
 }
 
@@ -154,6 +176,9 @@ function decodeAnalysis(wire: AnalysisWire): AnalysisResult {
     })),
     aspect: wire.aspect,
     pixel_auroc: wire.pixel_auroc ?? null,
+    compares: wire.compares,
+    normal_png: wire.normal_png,
+    mean_png: wire.mean_png ?? null,
   };
 }
 

@@ -6,6 +6,7 @@ from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMeta
 
 
 class GmmColorDetector(VisualAnomalyDetectorBase):
+    COMPARES = "color"
     METADATA = VisualMethodMetadata(
         id="gmm_color",
         category="distribution",

@@ -53,6 +53,16 @@ export function drawInput(canvas: HTMLCanvasElement, input: ImageData, aspect = 
   blit(canvas, input.data, input.width, input.height, aspect);
 }
 
+/** `input` with the place `box` ([x, y, w, h] in its pixels) framed. */
+export function drawPlace(canvas: HTMLCanvasElement, input: ImageData, box: readonly [number, number, number, number], aspect = 1) {
+  const ctx = blit(canvas, input.data, input.width, input.height, aspect);
+  const sx = canvas.width / input.width;
+  const sy = canvas.height / input.height;
+  ctx.strokeStyle = "#4fd8ff";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(box[0] * sx, box[1] * sy, box[2] * sx, box[3] * sy);
+}
+
 export function drawHeatmap(canvas: HTMLCanvasElement, scores: ArrayLike<number>, width: number, height: number, aspect = 1) {
   blit(canvas, renderHeatmap(scores), width, height, aspect);
 }

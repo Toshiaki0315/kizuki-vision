@@ -321,6 +321,25 @@ def _focus_in_chunks(det: Any, images: Sequence[np.ndarray]) -> List[Optional[np
     return focus
 
 
+def _mean_png(data: LoadedDataset, names: Sequence[str]) -> str:
+    """PNG of the average of the training images ``names``."""
+    used = set(names)
+    return _png_base64(np.mean(data.train[[i for i, n in enumerate(data.train_names) if n in used]], axis=0))
+
+
+def _nearest_in_chunks(
+    det: Any, images: Sequence[np.ndarray], maps: Sequence[np.ndarray], names: Sequence[str]
+) -> List[Optional[Dict[str, Any]]]:
+    """``det.nearest_normal`` over INFER_CHUNK images at a time, with the training image's name for its index."""
+    if det.COMPARES != "nearest":
+        return [None] * len(images)
+    found: List[Optional[Dict[str, Any]]] = []
+    for start in range(0, len(images), INFER_CHUNK):
+        part = slice(start, start + INFER_CHUNK)
+        found.extend(det.nearest_normal(np.stack(images[part]), maps[part]))
+    return [None if n is None else {"image": names[n["index"]], "box": n["box"], "at": n["at"]} for n in found]
+
+
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     fit, det, data = _fit_loaded(state, req)
     images = []
@@ -329,7 +348,8 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     amaps = _maps_in_chunks(det, [img for _, img in data.test])
     focus = _focus_in_chunks(det, [img for _, img in data.test])
     infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(amaps), 1), 2)
-    for (name, _img), amap, fmask in zip(data.test, amaps, focus):
+    nearest = _nearest_in_chunks(det, [img for _, img in data.test], amaps, fit["train_names"])
+    for (name, _img), amap, fmask, near in zip(data.test, amaps, focus, nearest):
         maps.append((name, amap))
         images.append({
             "image": name,
@@ -339,13 +359,22 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
             "gt_mask": data.gt_mask.get(name),
             # Pixels each defect region narrows to (methods/refine.py); None: shown as found.
             "focus_mask": None if fmask is None else _mask_b64(fmask),
+            # The normal image its most anomalous place was compared with; None: none in particular.
+            "nearest": near,
             "inference_ms": infer_ms,
         })
+    compared = {n["image"] for n in nearest if n is not None}
     return {
         "fit": fit,
         "images": images,
         "aspect": data.aspect,
         "encoding": ENCODING,
+        "compares": det.COMPARES,  # see VisualAnomalyDetectorBase.COMPARES
+        # What the normal images look like on average, for methods that compare place by place.
+        "mean_png": _mean_png(data, fit["train_names"]) if det.COMPARES == "position" else None,
+        "normal_png": {
+            name: _png_base64(img) for name, img in zip(data.train_names, data.train) if name in compared
+        },
         # Threshold-free, so computed once here with the same function as `make compare`.
         "pixel_auroc": pixel_auroc(maps, data.masks),
     }

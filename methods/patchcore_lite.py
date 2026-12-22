@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata
+from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata, peak_position
 
 
 def nearest_other_distances(per_image, k: int = 8) -> np.ndarray:
@@ -34,6 +34,7 @@ def nearest_other_distances(per_image, k: int = 8) -> np.ndarray:
 
 
 class PatchcoreLiteDetector(VisualAnomalyDetectorBase):
+    COMPARES = "nearest"
     METADATA = VisualMethodMetadata(
         id="patchcore_lite",
         category="memory",
@@ -83,3 +84,19 @@ class PatchcoreLiteDetector(VisualAnomalyDetectorBase):
         out = np.full((h, w), self.scale_.offset, dtype=float)
         out[:up.shape[0], :up.shape[1]] = up
         return self.scale_.apply(out)
+
+    def nearest_normal(self, images, maps):
+        p = int(self.params["patch"])
+        out = []
+        for image, amap in zip(images, maps):
+            peak = peak_position(amap)
+            if peak is None:
+                out.append(None)
+                continue
+            vecs, (gh, gw), _ = self._patches(image, p)
+            gy, gx = min(peak[0] // p, gh - 1), min(peak[1] // p, gw - 1)
+            row = int(self.tree_.query(vecs[gy * gw + gx])[1])
+            index, cell = divmod(row, gh * gw)  # the bank holds every patch, image by image
+            by, bx = divmod(cell, gw)
+            out.append({"index": index, "box": [bx * p, by * p, p, p], "at": [gx * p, gy * p, p, p]})
+        return out

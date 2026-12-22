@@ -257,8 +257,21 @@ class VisualMethodMetadata:
         }
 
 
+def peak_position(amap: np.ndarray) -> Optional[Tuple[int, int]]:
+    """``(y, x)`` of the most anomalous pixel; None when nothing stands out at all."""
+    amap = np.asarray(amap)
+    if amap.size == 0 or not amap.max() > 0:
+        return None
+    y, x = np.unravel_index(int(amap.argmax()), amap.shape)
+    return int(y), int(x)
+
+
 class VisualAnomalyDetectorBase(ABC):
     METADATA: VisualMethodMetadata
+    #: What scores compare with: "position" (statistics of all normal images at each place),
+    #: "color" (the colours of all normal images, wherever they are) or
+    #: "nearest" (the closest place of a single normal image, see ``nearest_normal``).
+    COMPARES = "position"
 
     def __init__(self, params: Optional[Dict[str, Any]] = None) -> None:
         merged = dict(self.METADATA.default_params)
@@ -285,6 +298,16 @@ class VisualAnomalyDetectorBase(ABC):
 
     def focus_masks(self, images: np.ndarray) -> List[Optional[np.ndarray]]:
         """Per image, the pixels its defect regions narrow to (``refine.refine_regions``); None: as they are."""
+        return [None] * len(images)
+
+    def nearest_normal(
+        self, images: np.ndarray, maps: Sequence[np.ndarray]
+    ) -> List[Optional[Dict[str, Any]]]:
+        """Per image, the normal patch its most anomalous place (the peak of its map) was compared with.
+
+        ``{"index": training image, "box": [x, y, w, h] in it, "at": [x, y, w, h] in the image}``;
+        None when nothing stands out, or for methods that compare with all normal images at once.
+        """
         return [None] * len(images)
 
     def calibrate(

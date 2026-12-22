@@ -1070,6 +1070,44 @@ describe("races and redraws", () => {
     expect(note).toContain("ng_8.png");
   });
 
+  it("shows the normal image the most anomalous place was compared with", async () => {
+    await startApp(undefined, (e) => {
+      const plain = e.analyzeAll.getMockImplementation()!;
+      e.analyzeAll.mockImplementation(async (m, d, o) => {
+        const r = await plain(m, d, o);
+        if (m === "padim_lite") return { ...r, compares: "position", mean_png: "m" };
+        if (m === "pca_patch") return { ...r, compares: "color", mean_png: null };
+        const images = r.images.map((im, i) => ({ ...im, nearest: i === 0 ? { image: "ok_3.png", box: [1, 2, 3, 3], at: [4, 4, 3, 3] } : null }));
+        return { ...r, images, compares: "nearest", normal_png: { "ok_3.png": "x" } } as AnalysisResult;
+      });
+    });
+    const shown = () => document.querySelector<HTMLElement>(".compared")!;
+    expect(shown().textContent).toContain(`正常画像 ${TRAIN.length} 枚すべてから作った基準`);
+    expect([...shown().querySelectorAll("figcaption")].map((c) => c.textContent)).toEqual([`正常画像 ${TRAIN.length} 枚の平均 (参考)`]);
+    await choose("手法", "pca_patch");
+    expect(shown().textContent).toContain(`正常画像 ${TRAIN.length} 枚の色`);
+    expect(shown().querySelectorAll("canvas")).toHaveLength(0);
+
+    await choose("手法", "patchcore_cnn");
+    expect([...shown().querySelectorAll("figcaption")].map((c) => c.textContent)).toEqual(["この画像で異常度が最も高い場所", "ok_3.png"]);
+    document.querySelectorAll<HTMLElement>(".image-list .image-item")[3].click();
+    await settle();
+    expect(shown().textContent).toContain("違う場所が見つからなかった");
+
+    // A training image is not judged against itself: nothing to show there.
+    await click("学習画像の点検");
+    expect(shown().hidden).toBe(true);
+    await click("この画像を学習から外す");
+    await click("評価画像");
+    expect(shown().hidden).toBe(false);
+    expect(shown().textContent).toContain("学習から外した 1 枚は使っていません");
+  });
+
+  it("leaves the normal image out when the engine does not tell", async () => {
+    await startApp();
+    expect(document.querySelector<HTMLElement>(".compared")!.hidden).toBe(true);
+  });
+
   it("does not try a failed method again on its own, but does when asked", async () => {
     const engine = await startApp(undefined, oneFails);
     await click("手法比較");

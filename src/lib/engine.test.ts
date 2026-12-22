@@ -143,6 +143,9 @@ describe("binary maps", () => {
         { image: "ok.png", anomaly_map: b64([0, 0, 0, 0]), gt_mask: null },
       ],
       aspect: 2,
+      compares: "nearest",
+      normal_png: { "ok_0.png": "png" },
+      mean_png: "mean",
       encoding: { map: "u16le-base64", mask: "u8-base64" },
     };
     const r = await createEngine(vi.fn().mockResolvedValue(wire)).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
@@ -151,6 +154,7 @@ describe("binary maps", () => {
     expect(Array.from(r.images[0].gt_mask!)).toEqual([1, 0]);
     expect(r.images[1].gt_mask).toBeNull();
     expect(r.aspect).toBe(2);
+    expect([r.compares, r.normal_png, r.mean_png]).toEqual(["nearest", { "ok_0.png": "png" }, "mean"]);
     expect(r.pixel_auroc).toBeNull(); // older engines send none
     const withPixel = await createEngine(vi.fn().mockResolvedValue({ ...wire, pixel_auroc: 0.91 })).analyzeAll("m", "/d", { size: 64, preprocess: "none" });
     expect(withPixel.pixel_auroc).toBe(0.91);

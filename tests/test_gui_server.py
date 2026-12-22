@@ -556,3 +556,44 @@ def test_source_aspect_follows_the_exif_orientation(dataset):
         p.unlink()
     Image.new("RGB", (40, 20)).save(dataset / "test" / "ok_a.jpg", exif=exif)
     assert gs._source_aspect(dataset) == 0.5
+
+
+def test_analysis_names_the_normal_image_compared_with(dataset):
+    state = gs.EngineState()
+    req = dict(cmd="analyze_all", method="patchcore_lite", dataset=str(dataset), size=32, exclude=["ok_00.png"])
+    res = _call(state, **req)["result"]
+    assert res["compares"] == "nearest" and res["mean_png"] is None
+    near = {i["image"]: i["nearest"] for i in res["images"]}["ng_00.png"]
+    assert near["image"] in ("ok_01.png", "ok_02.png", "ok_03.png")  # never the one left out
+    x, y, w, h = near["at"]
+    assert 8 <= x and 8 <= y and x + w <= 24 and y + h <= 24  # inside the defect
+    # Every image named comes along, as the engine sees it.
+    named = {i["nearest"]["image"] for i in res["images"] if i["nearest"]}
+    assert set(res["normal_png"]) == named
+    train = {i["image"]: i["input_png"] for i in _call(state, cmd="train_images", dataset=str(dataset), size=32)["result"]["images"]}
+    assert res["normal_png"][near["image"]] == train[near["image"]]
+
+
+def test_methods_that_compare_by_position_send_the_mean_normal_image(dataset):
+    state = gs.EngineState()
+    req = dict(cmd="analyze_all", method="padim_lite", dataset=str(dataset), size=32, exclude=["ok_00.png"])
+    res = _call(state, **req)["result"]
+    assert res["compares"] == "position" and res["normal_png"] == {}
+    assert all(i["nearest"] is None for i in res["images"])
+    mean = np.asarray(Image.open(io.BytesIO(base64.b64decode(res["mean_png"])))) / 255
+    used = np.stack([img for name, img in gs.load_folder(str(dataset / "train"), 32) if name != "ok_00.png"])
+    np.testing.assert_allclose(mean, used.mean(axis=0), atol=0.003)  # without the one left out
+
+
+def test_colour_methods_send_no_mean_image(dataset):
+    res = _call(gs.EngineState(), cmd="analyze_all", method="gmm_color", dataset=str(dataset), size=32)["result"]
+    assert res["compares"] == "color" and res["mean_png"] is None
+
+
+def test_every_method_says_what_it_compares_with():
+    by = {}
+    for mid, cls in discover_methods().items():
+        by.setdefault(cls.COMPARES, set()).add(mid)
+    assert by["nearest"] == {"patchcore_cnn", "patchcore_lite"}
+    assert by["color"] == {"color_hist_diff", "mahalanobis_global", "gmm_color", "isolation_forest_patch"}
+    assert set(by) == {"nearest", "color", "position"} and len(by["position"]) == 8

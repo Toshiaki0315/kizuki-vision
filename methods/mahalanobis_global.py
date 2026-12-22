@@ -6,6 +6,7 @@ from methods.base import soft_clip, VisualAnomalyDetectorBase, VisualMethodMetad
 
 
 class MahalanobisGlobalDetector(VisualAnomalyDetectorBase):
+    COMPARES = "color"
     METADATA = VisualMethodMetadata(
         id="mahalanobis_global",
         category="statistical",

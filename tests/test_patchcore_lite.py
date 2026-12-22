@@ -49,3 +49,16 @@ def test_fit_reference_scale_is_unchanged():
 def test_needs_at_least_two_images():
     with pytest.raises(ValueError):
         nearest_other_distances([np.zeros((4, 3))])
+
+
+def test_nearest_normal_names_the_training_patch_compared_with():
+    # Four flat normal images; only the third one has a blue square, at another place.
+    train = np.stack([np.full((16, 16, 3), v) for v in (0.40, 0.45, 0.50, 0.55)])
+    train[2, 8:12, 4:8] = [0.1, 0.1, 0.8]
+    test = np.full((16, 16, 3), 0.45)
+    test[0:4, 12:16] = [0.0, 0.0, 1.0]
+    det = PatchcoreLiteDetector().fit(train)
+    images = np.stack([test, train[1]])
+    near = det.nearest_normal(images, det.anomaly_maps(images))
+    assert near[0] == {"index": 2, "box": [4, 8, 4, 4], "at": [12, 0, 4, 4]}
+    assert near[1] is None  # nothing stands out: no place to compare
