@@ -59,6 +59,9 @@ if [ -z "$PYHOME" ]; then
   PYHOME="$(cd "$(dirname "$exe")/.." && pwd)"
 fi
 [ -d "$PYHOME/bin" ] || fail "Python が見つかりません / not a Python install: $PYHOME"
+# The real folder: uv's cpython-3.13-... is a link to cpython-3.13.N-..., and cp -R would
+# copy only the link (the steps below would then change uv's own Python).
+PYHOME="$(cd "$PYHOME" && pwd -P)"
 
 WEIGHTS="${KIZUKI_BUNDLE_WEIGHTS:-}"
 if [ -z "$WEIGHTS" ]; then

@@ -175,3 +175,17 @@ def test_app_asks_for_the_macos_its_packages_need():
     if not tags:
         pytest.skip("torch here is not a macOS build")
     assert minimum >= max((int(a), int(b)) for a, b in tags)
+
+
+def test_copies_the_python_behind_a_link(setup, tmp_path):
+    # uv names a minor version (cpython-3.13-...) by a link to the real install. Copying the
+    # link would put this Mac's path into the app and strip uv's own Python.
+    repo, out, env = setup
+    real = Path(env["KIZUKI_BUNDLE_PYTHON_HOME"])
+    before = sorted(p.relative_to(real) for p in real.rglob("*"))
+    link = tmp_path / "cpython-3.13"
+    link.symlink_to(real)
+    r = run(repo, {**env, "KIZUKI_BUNDLE_PYTHON_HOME": str(link)})
+    assert r.returncode == 0, r.stderr
+    assert not (out / "python").is_symlink() and (out / "python/lib/python3.13/os.py").exists()
+    assert sorted(p.relative_to(real) for p in real.rglob("*")) == before
