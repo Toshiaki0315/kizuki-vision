@@ -121,6 +121,8 @@ export interface HistogramView {
   fence?: number | null;
 }
 
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
 /** Overlaid histograms of normal (green) and defective (red) image scores with the threshold line. */
 export function drawHistogram(canvas: HTMLCanvasElement, view: HistogramView, bins = 20) {
   const cssW = canvas.clientWidth || 400;
@@ -168,36 +170,22 @@ export function drawHistogram(canvas: HTMLCanvasElement, view: HistogramView, bi
     });
   });
 
-  if (view.fence !== undefined && view.fence !== null) {
-    ctx.setLineDash([6, 3]);
-    ctx.strokeStyle = "#ffa657";
-    ctx.lineWidth = 1.5;
-    const fx = x(Math.min(1, Math.max(0, view.fence)));
+  const scoreLine = (score: number, color: string, width: number, dash: number[]) => {
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
     ctx.beginPath();
-    ctx.moveTo(fx, top);
-    ctx.lineTo(fx, top + h);
+    ctx.moveTo(x(score), top);
+    ctx.lineTo(x(score), top + h);
     ctx.stroke();
-    ctx.lineWidth = 1;
-  }
-
-  // Auto threshold (dotted) and current threshold (solid).
-  ctx.setLineDash([3, 3]);
-  ctx.strokeStyle = "#8b95a3";
-  ctx.beginPath();
-  ctx.moveTo(x(view.auto), top);
-  ctx.lineTo(x(view.auto), top + h);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.strokeStyle = "#e6edf3";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(x(view.threshold), top);
-  ctx.lineTo(x(view.threshold), top + h);
-  ctx.stroke();
+  };
+  if (view.fence !== undefined && view.fence !== null) scoreLine(clamp01(view.fence), "#ffa657", 1.5, [6, 3]);
+  scoreLine(view.auto, "#8b95a3", 1, [3, 3]);
+  scoreLine(view.threshold, "#e6edf3", 2, []);
 
   if (view.selected !== null) {
     // Above the plot, pointing down at the selected image's score.
-    const sx = x(Math.min(1, Math.max(0, view.selected)));
+    const sx = x(clamp01(view.selected));
     ctx.fillStyle = "#58a6ff";
     ctx.beginPath();
     ctx.moveTo(sx, top + 1);

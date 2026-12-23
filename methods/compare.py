@@ -22,9 +22,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from methods.base import CALIBRATION_STRATEGIES, defect_mask
+from methods.images import Size, image_files, load_folder, resize_to
 from methods.refine import refine_regions
 from methods.registry import discover_methods
-from methods.run_method import Size, image_files, load_folder, resize_to
 
 _LABEL_RE = re.compile(r"^(ok|ng)(?=[_\-.\s\d]|$)", re.IGNORECASE)
 
@@ -130,10 +130,9 @@ def load_masks(
 def _evaluate(det, test_items, threshold, min_area, masks):
     results, img_labels, img_scores, maps, ious = [], [], [], [], []
     for name, img in test_items:
-        res = det.detect(img, score_threshold=threshold, min_defect_area=min_area)
+        res, amap = det.detect_with_map(img, score_threshold=threshold, min_defect_area=min_area)
         exp = expected_label(name)
         gt = masks.get(name)
-        amap = det.anomaly_map(img)
 
         img_iou = None
         if exp == "NG" and gt is not None:

@@ -157,7 +157,7 @@ def folder_set(path: str, size: int, preprocess: str) -> Tuple[str, np.ndarray, 
     """A dataset folder loaded as the GUI does (size, preprocessing)."""
     from methods import gui_server as gs
 
-    data = gs._load(gs.EngineState(), gs._dataset_dir(path), size, preprocess)
+    data = gs.load_dataset(path, size, preprocess)
     return path, np.stack(list(data.train)), list(data.test)
 
 

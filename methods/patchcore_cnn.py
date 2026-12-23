@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
-from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata, peak_position
-from methods.refine import RefinedLocalization
+from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata, clean_map, peak_position
+from methods.refine import ALGORITHM_NOTE_EN, ALGORITHM_NOTE_JA, RefinedLocalization
 
 WEIGHTS_URL = "https://download.pytorch.org/models/resnet18-f37072fd.pth"
 WEIGHTS_FILE = "resnet18-f37072fd.pth"
@@ -147,6 +147,11 @@ def cnn_features(images: np.ndarray, size: int):
     return torch.cat(out, dim=0)
 
 
+def smoothing_sigma(shape: Tuple[int, int], input_size: float) -> float:
+    """Gaussian sigma of a map of ``shape``: 4 pixels at the CNN's input size, at least half a pixel."""
+    return max(4.0 * max(shape) / float(input_size), 0.5)
+
+
 def cell_box(gy: int, gx: int, grid: Tuple[int, int], shape: Tuple[int, int]) -> List[int]:
     """``[x, y, w, h]`` in image pixels of the 3x3 grid cells a patch feature averages."""
     def span(i: int, cells: int, pixels: int) -> Tuple[int, int]:
@@ -179,7 +184,8 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
             "そこで各パッチの距離に「近傍 (3×3 パッチ) の最大値に対する比」を掛けて裾を弱め、欠陥の位置を絞ります。"
             "距離マップを元の解像度に拡大してガウスぼかしをかけ、正常パッチどうしの距離分布 (別の画像の最近傍) で 0〜1 に正規化します。"
             "Apple Silicon では GPU (MPS) で計算します。"
-            "それでも数画素の欠陥は実物より広く出るので、" + "学習時に、学習画像の 2 割に疑似欠陥 (画像の別の場所の小片を色をずらして貼ったもの。部品のある画像では部品の上) を作り、残りで学習したモデルで、画素単位の手法 (PCA パッチ再構成・PaDiM-Lite・画素 Z スコア) で検出領域を絞ったときの IoU を比べます。いちばん良い手法 (どれも絞らないより良くなければ絞らない) を選び、判定はそのまま、検出した各領域をその手法も異常とした画素だけに絞って表示します (その画素がない領域はそのまま)。"
+            "それでも数画素の欠陥は実物より広く出るので、"
+            + ALGORITHM_NOTE_JA
         ),
         algorithm_en=(
             "Upscales the image to input_size on the long side, concatenates ResNet18 layer2 (1/8) and upsampled layer3 (1/16) "
@@ -189,7 +195,8 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
             "each distance is multiplied by its ratio to the highest distance among its 3x3 neighbours to cut those slopes "
             "and tighten the defect region. The distance map is upsampled, Gaussian-smoothed and normalized by the distribution of "
             "normal-to-other-normal-image distances. Runs on the Apple Silicon GPU (MPS). "
-            "Defects of a few pixels still come out larger than they are, so: When fitting, synthetic defects (a small piece of the image pasted elsewhere with its colour shifted, on the part when there is one) are put into a fifth of the training images, and models fitted on the rest compare the IoU of the detected regions narrowed by a pixel-level method (PCA patch reconstruction, PaDiM-Lite, pixel z-score). The best one is chosen (none unless it beats the regions as they are); the verdict stays, and each detected region is shown narrowed to the pixels that method also flags (kept whole when it flags none)."
+            "Defects of a few pixels still come out larger than they are, so: "
+            + ALGORITHM_NOTE_EN
         ),
         pros_ja=["向きや位置が多少ばらついても、形や質感の違いを捉えやすい", "MVTec AD などで高精度な教師なし外観検査の代表手法", "学習は特徴の保存だけで速い"],
         pros_en=["Robust to moderate pose / position changes; sees shape and texture", "State-of-the-art paradigm on MVTec AD", "Training only stores features, so it is fast"],
@@ -281,10 +288,7 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
 
     def _fit_features(self, feats) -> "PatchcoreCnnDetector":
         """Build the memory bank and the score scale from (N, h, w, C) training features."""
-        import torch
-        n, gh, gw, c = feats.shape
-        patches = feats.reshape(-1, c)
-        owners = torch.arange(len(patches), device=patches.device) // (gh * gw)
+        patches, owners = _flatten(feats)
         return self._fit_bank(patches, owners, self._coreset(patches))
 
     def _maps_from_features(self, grids, shape: Tuple[int, int]) -> List[np.ndarray]:
@@ -295,7 +299,7 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         d = sharpen(d, int(self.params["sharpen_radius"]), float(self.params["sharpen_power"]))
         up = F.interpolate(d, size=shape, mode="bilinear", align_corners=False)[:, 0]
         raws = up.float().cpu().numpy()
-        sigma = max(4.0 * max(shape) / float(self.params["input_size"]), 0.5)
+        sigma = smoothing_sigma(shape, self.params["input_size"])
         return [self.scale_.apply(gaussian_filter(raw, sigma=sigma)) for raw in raws]
 
     # --- VisualAnomalyDetectorBase -------------------------------------------
@@ -304,12 +308,8 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         cached = getattr(self, "_cached_features", None)
         self._cached_features = None
         if cached is not None and cached[0] is normal_images:
-            import torch
-            feats, core = cached[1], cached[2]
-            n, gh, gw, c = feats.shape
-            patches = feats.reshape(-1, c)
-            owners = torch.arange(len(patches), device=patches.device) // (gh * gw)
-            return self._fit_bank(patches, owners, core)
+            _, feats, core = cached
+            return self._fit_bank(*_flatten(feats), core)
         return self._fit_features(self._features(normal_images))
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
@@ -325,7 +325,7 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         step = max(1, QUERY_CHUNK // (feats.shape[1] * feats.shape[2]))
         for start in range(0, len(images), step):
             maps.extend(self._maps_from_features(feats[start:start + step], images.shape[1:3]))
-        return [np.clip(np.nan_to_num(m, nan=0.0), 0.0, 1.0) for m in maps]
+        return [clean_map(m) for m in maps]
 
     def nearest_normal(
         self, images: np.ndarray, maps: Sequence[np.ndarray]
@@ -362,9 +362,7 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         """
         import torch
         feats = self._features(normal_images)
-        n, gh, gw, c = feats.shape
-        patches = feats.reshape(-1, c)
-        owners = torch.arange(len(patches), device=patches.device) // (gh * gw)
+        patches, owners = _flatten(feats)
         core = self._coreset(patches)
         maps: List[np.ndarray] = []
         for held in folds:
@@ -380,6 +378,14 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         state = dict(self.__dict__)
         state.pop("_cached_features", None)
         return state
+
+
+def _flatten(feats):
+    """(N, h, w, C) features as rows, one per patch, and the image each row belongs to."""
+    import torch
+    n, gh, gw, c = feats.shape
+    patches = feats.reshape(-1, c)
+    return patches, torch.arange(len(patches), device=patches.device) // (gh * gw)
 
 
 def _keep_rows(rows, dropped):

@@ -35,6 +35,21 @@ PLACEMENT_TRIES = 20
 #: Range of the colour shift of a synthetic defect (per channel, either sign).
 SHIFT = (0.08, 0.2)
 
+#: What narrowing does, for the ``algorithm`` text of the methods that use it.
+ALGORITHM_NOTE_JA = (
+    "学習時に、学習画像の 2 割に疑似欠陥 (画像の別の場所の小片を色をずらして貼ったもの。部品のある画像では部品の上) を作り、"
+    "残りで学習したモデルで、画素単位の手法 (PCA パッチ再構成・PaDiM-Lite・画素 Z スコア) で検出領域を絞ったときの IoU を比べます。"
+    "いちばん良い手法 (どれも絞らないより良くなければ絞らない) を選び、判定はそのまま、検出した各領域をその手法も異常とした画素だけに絞って"
+    "表示します (その画素がない領域はそのまま)。"
+)
+ALGORITHM_NOTE_EN = (
+    "When fitting, synthetic defects (a small piece of the image pasted elsewhere with its colour shifted, on the "
+    "part when there is one) are put into a fifth of the training images, and models fitted on the rest compare the "
+    "IoU of the detected regions narrowed by a pixel-level method (PCA patch reconstruction, PaDiM-Lite, pixel "
+    "z-score). The best one is chosen (none unless it beats the regions as they are); the verdict stays, and each "
+    "detected region is shown narrowed to the pixels that method also flags (kept whole when it flags none)."
+)
+
 
 def refine_regions(mask: np.ndarray, focus: Optional[np.ndarray], min_area: int) -> np.ndarray:
     """Each connected region of ``mask`` narrowed to its ``focus`` pixels; whole if it has too few of them.

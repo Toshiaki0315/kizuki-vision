@@ -1,6 +1,7 @@
 /** Method comparison: every method scored on one dataset with its own auto threshold. */
 import type { AnalysisResult } from "./engine";
 import { Session } from "./session";
+import { SettingCache } from "./settingCache";
 import { overlaps, type Interval } from "./summary";
 
 export interface CompareRow {
@@ -87,24 +88,9 @@ export function sortRows(rows: CompareRow[], key: SortKey, dir: SortDir): Compar
   });
 }
 
-/**
- * Rows per analysis result, min area and allowed false-positive rate. ResultStore hands out one object per
- * (method, dataset, resolution), so a finished analysis adds one row instead of
- * recomputing the whole table.
- */
-export class CompareRowCache {
-  private readonly rows = new WeakMap<AnalysisResult, Map<string, CompareRow>>();
-
-  constructor(
-    private readonly compute: (result: AnalysisResult, minArea: number, allowedFpr: number) => CompareRow = compareRow,
-  ) {}
-
-  get(result: AnalysisResult, minArea: number, allowedFpr = 0): CompareRow {
-    let perResult = this.rows.get(result);
-    if (!perResult) this.rows.set(result, (perResult = new Map()));
-    const key = `${minArea}:${allowedFpr}`;
-    let row = perResult.get(key);
-    if (!row) perResult.set(key, (row = this.compute(result, minArea, allowedFpr)));
-    return row;
+/** Comparison rows of analysis results, one per result and settings. */
+export class CompareRowCache extends SettingCache<CompareRow> {
+  constructor(compute: (result: AnalysisResult, minArea: number, allowedFpr: number) => CompareRow = compareRow) {
+    super(compute);
   }
 }

@@ -63,7 +63,38 @@ fn relative(path: &str) -> Result<PathBuf, String> {
     Ok(parts.iter().collect())
 }
 
+/// The bytes of `file`, from its text or its base64.
+fn content(file: &ExportFile) -> Result<Vec<u8>, String> {
+    match (&file.text, &file.base64) {
+        (Some(t), None) => Ok(t.as_bytes().to_vec()),
+        (None, Some(b)) => base64::engine::general_purpose::STANDARD
+            .decode(b)
+            .map_err(|e| format!("{}: bad base64: {e}", file.path)),
+        _ => Err(format!("{}: give exactly one of text / base64", file.path)),
+    }
+}
+
+fn not_ours(folder: &Path) -> String {
+    format!("not an export folder: {}", folder.display())
+}
+
 impl Exports {
+    /// Refuse a folder [`Exports::create`] did not make.
+    fn check_ours(&self, folder: &Path) -> Result<(), String> {
+        if self.folders.lock().unwrap().contains_key(folder) {
+            Ok(())
+        } else {
+            Err(not_ours(folder))
+        }
+    }
+
+    /// Remember that `path` was created in `folder`, so `discard` can remove it.
+    fn record(&self, folder: &Path, path: &Path) {
+        if let Some(list) = self.folders.lock().unwrap().get_mut(folder) {
+            list.push(path.to_path_buf());
+        }
+    }
+
     /// Create `<dir>/<name>` (or `<name>-2`, ... when taken) and allow writing into it.
     pub fn create(&self, dir: &Path, name: &str) -> Result<PathBuf, String> {
         if !dir.is_absolute() || !dir.is_dir() {
@@ -96,34 +127,20 @@ impl Exports {
 
     /// Write new files into a folder made by [`Exports::create`]; returns how many were written.
     pub fn write(&self, folder: &Path, files: &[ExportFile]) -> Result<usize, String> {
-        if !self.folders.lock().unwrap().contains_key(folder) {
-            return Err(format!("not an export folder: {}", folder.display()));
-        }
+        self.check_ours(folder)?;
         // Check everything first, so a bad entry writes nothing.
         let mut planned = Vec::with_capacity(files.len());
         for f in files {
             let rel = relative(&f.path)?;
-            let bytes = match (&f.text, &f.base64) {
-                (Some(t), None) => t.as_bytes().to_vec(),
-                (None, Some(b)) => base64::engine::general_purpose::STANDARD
-                    .decode(b)
-                    .map_err(|e| format!("{}: bad base64: {e}", f.path))?,
-                _ => return Err(format!("{}: give exactly one of text / base64", f.path)),
-            };
             debug_assert!(rel.components().all(|c| matches!(c, Component::Normal(_))));
-            planned.push((folder.join(rel), bytes));
+            planned.push((folder.join(rel), content(f)?));
         }
-        let created = |path: &Path| {
-            if let Some(list) = self.folders.lock().unwrap().get_mut(folder) {
-                list.push(path.to_path_buf());
-            }
-        };
         for (target, bytes) in &planned {
             // At most one sub-folder deep (MAX_DEPTH), so the parent is the folder or one in it.
             let parent = target.parent().unwrap_or(folder);
             if parent != folder {
                 match fs::create_dir(parent) {
-                    Ok(()) => created(parent),
+                    Ok(()) => self.record(folder, parent),
                     Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(format!("cannot create {}: {e}", parent.display())),
                 }
@@ -133,7 +150,7 @@ impl Exports {
                 .create_new(true)
                 .open(target)
                 .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-            created(target);
+            self.record(folder, target);
             out.write_all(bytes)
                 .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         }
@@ -150,7 +167,7 @@ impl Exports {
             .lock()
             .unwrap()
             .remove(folder)
-            .ok_or_else(|| format!("not an export folder: {}", folder.display()))?;
+            .ok_or_else(|| not_ours(folder))?;
         for path in written.iter().rev() {
             // A sub-folder is listed before its files, so it is empty by the time it comes up.
             let _ = if path.is_dir() {
@@ -164,9 +181,7 @@ impl Exports {
 
     /// `open -R <folder>`: shows a folder made by [`Exports::create`] selected in Finder.
     pub fn reveal_command(&self, folder: &Path) -> Result<Command, String> {
-        if !self.folders.lock().unwrap().contains_key(folder) {
-            return Err(format!("not an export folder: {}", folder.display()));
-        }
+        self.check_ours(folder)?;
         let mut cmd = Command::new("/usr/bin/open");
         cmd.arg("-R").arg(folder);
         Ok(cmd)

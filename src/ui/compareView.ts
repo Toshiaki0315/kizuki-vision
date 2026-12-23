@@ -62,6 +62,11 @@ export function compareControls(t: Tr, a: ControlsArgs): HTMLElement {
   return controls;
 }
 
+/** What a recommendation rests on: the accuracy with its interval, and the time per image. */
+function keyFigures(t: Tr, row: CompareRow): string {
+  return `${t("colAccuracy")} ${pct(row.accuracy)} (${t("ciLabel")} ${ciRange(row.ci.accuracy)})、${t("inferShort")} ${fmt(row.inferMs, 1, " ms")}`;
+}
+
 /** The method to use (accurate first, then fast), with a button to switch to it. */
 export function recommendation(
   t: Tr,
@@ -89,7 +94,7 @@ export function recommendation(
         "p",
         {},
         h("strong", {}, `${t("recommendLabel")}: ${name(rec.method)}`),
-        ` — ${t("colAccuracy")} ${pct(row.accuracy)} (${t("ciLabel")} ${ciRange(row.ci.accuracy)})、${t("inferShort")} ${fmt(row.inferMs, 1, " ms")}`,
+        ` — ${keyFigures(t, row)}`,
       ),
       h("p", { class: "hint" }, why, missing > 0 ? ` ${t("recommendPartial", { n: missing })}` : ""),
       rec.method === methodId
@@ -167,7 +172,7 @@ export function searchResult(
             "p",
             {},
             h("strong", {}, `${t("recommendLabel")}: ${label(rec.pick)}`),
-            ` — ${t("colAccuracy")} ${pct(rec.pick.row.accuracy)} (${t("ciLabel")} ${ciRange(rec.pick.row.ci.accuracy)})、${t("inferShort")} ${fmt(rec.pick.row.inferMs, 1, " ms")}`,
+            ` — ${keyFigures(t, rec.pick.row)}`,
           )
         : h("p", { class: "muted" }, t("searchNoLabels")),
       why ? h("p", { class: "hint" }, why) : null,

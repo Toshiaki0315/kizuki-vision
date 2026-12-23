@@ -73,35 +73,47 @@ function thresholdMask(map: ScoreMap, threshold: number): Uint8Array {
   return out;
 }
 
-/** One box per connected region of >= minArea pixels scoring >= threshold, largest first. */
-export function extractBBoxes(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity = 8): BBox[] {
-  const { width, height, data } = map;
-  const { labels, areas } = labelRegions(thresholdMask(map, threshold), width, height, conn);
-  const boxes = new Map<number, { x0: number; y0: number; x1: number; y1: number; max: number }>();
-  for (let i = 0; i < labels.length; i++) {
-    const l = labels[i];
-    if (l === 0 || areas[l] < minArea) continue;
-    const x = i % width;
-    const y = (i - x) / width;
-    const b = boxes.get(l);
-    if (!b) boxes.set(l, { x0: x, y0: y, x1: x, y1: y, max: data[i] });
+/** The connected regions of >= minArea pixels scoring >= threshold. */
+interface FoundRegions {
+  labels: Int32Array;
+  /** Number of labels, the dropped small regions and the background included. */
+  count: number;
+  /** 1 where a pixel belongs to one of them. */
+  mask: Uint8Array;
+}
+
+function findRegions(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity): FoundRegions {
+  const { labels, areas } = labelRegions(thresholdMask(map, threshold), map.width, map.height, conn);
+  const mask = new Uint8Array(labels.length);
+  for (let i = 0; i < mask.length; i++) mask[i] = labels[i] > 0 && areas[labels[i]] >= minArea ? 1 : 0;
+  return { labels, count: areas.length, mask };
+}
+
+/** One box per label among the pixels of `mask`, largest first. */
+function boxesOf(map: ScoreMap, { labels, mask }: FoundRegions): BBox[] {
+  const boxes = new Map<number, { x0: number; y0: number; x1: number; y1: number; area: number; max: number }>();
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    const x = i % map.width;
+    const y = (i - x) / map.width;
+    const b = boxes.get(labels[i]);
+    if (!b) boxes.set(labels[i], { x0: x, y0: y, x1: x, y1: y, area: 1, max: map.data[i] });
     else {
       b.x0 = Math.min(b.x0, x);
       b.x1 = Math.max(b.x1, x);
       b.y1 = Math.max(b.y1, y);
-      b.max = Math.max(b.max, data[i]);
+      b.area++;
+      b.max = Math.max(b.max, map.data[i]);
     }
   }
-  return [...boxes.entries()]
-    .map(([l, b]) => ({
-      x: b.x0,
-      y: b.y0,
-      w: b.x1 - b.x0 + 1,
-      h: b.y1 - b.y0 + 1,
-      area: areas[l],
-      maxScore: round6(b.max),
-    }))
+  return [...boxes.values()]
+    .map((b) => ({ x: b.x0, y: b.y0, w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, area: b.area, maxScore: round6(b.max) }))
     .sort((a, b) => b.area - a.area || a.y - b.y || a.x - b.x);
+}
+
+/** One box per connected region of >= minArea pixels scoring >= threshold, largest first. */
+export function extractBBoxes(map: ScoreMap, threshold: number, minArea: number, conn: Connectivity = 8): BBox[] {
+  return boxesOf(map, findRegions(map, threshold, minArea, conn));
 }
 
 /**
@@ -231,13 +243,16 @@ export function normalBound(scores: number[], allowedFpr: number): number | null
   return mean + normalQuantile(1 - Math.max(allowedFpr, MIN_TAIL)) * sd;
 }
 
+/** The threshold just above `score`, within [0.05, 0.99]. */
+const justAbove = (score: number) => round6(Math.min(0.99, Math.max(0.05, score + 1e-6)));
+
 /** `autoThreshold` from the normal maps' region scores (all of them, in any order). */
 export function thresholdFromScores(scores: number[], allowedFpr = 0): number {
   if (scores.length === 0) return 0.5;
   const kept = [...scores].sort((a, b) => b - a).slice(allowedNgCount(allowedFpr, scores.length));
   const bound = scores.length <= SMALL_CALIBRATION ? normalBound(kept, allowedFpr) : null;
   const threshold = Math.max(kept[0], bound ?? -Infinity);
-  return round6(Math.min(0.99, Math.max(0.05, threshold + 1e-6)));
+  return justAbove(threshold);
 }
 
 /**
@@ -273,7 +288,7 @@ export function autoThreshold(normalMaps: ScoreMap[], minArea: number, allowedFp
     if (best.length > keep) best.pop();
   }
   const decisive = best.length === keep ? best[keep - 1] : 0;
-  return round6(Math.min(0.99, Math.max(0.05, decisive + 1e-6)));
+  return justAbove(decisive);
 }
 
 export interface Judgement {
@@ -291,11 +306,9 @@ export interface Judgement {
  * whole when it has too few (`FOCUS_SHARE`); the verdict still comes from the regions as found.
  */
 export function judge(map: ScoreMap, threshold: number, minArea: number, focus: ArrayLike<number> | null = null): Judgement {
-  const raw = thresholdMask(map, threshold);
-  const { labels, areas } = labelRegions(raw, map.width, map.height, 8);
-  const mask = new Uint8Array(raw.length);
-  for (let i = 0; i < mask.length; i++) mask[i] = labels[i] > 0 && areas[labels[i]] >= minArea ? 1 : 0;
-  const bboxes = focus ? narrow(map, labels, areas.length, mask, focus, minArea) : extractBBoxes(map, threshold, minArea);
+  const regions = findRegions(map, threshold, minArea, 8);
+  if (focus) narrow(regions, focus, minArea);
+  const bboxes = boxesOf(map, regions);
   let maxScore = 0;
   for (let i = 0; i < map.data.length; i++) maxScore = Math.max(maxScore, map.data[i]);
   return {
@@ -303,41 +316,19 @@ export function judge(map: ScoreMap, threshold: number, minArea: number, focus: 
     bboxes,
     defectArea: bboxes.reduce((s, b) => s + b.area, 0),
     maxScore: round6(maxScore),
-    mask,
+    mask: regions.mask,
   };
 }
 
 /** A region narrows only to at least this share of the min area (same as in methods/base.py). */
 const FOCUS_SHARE = 0.75;
 
-/** Narrow each region of `mask` with enough `focus` pixels to them (in place); the boxes of what is left. */
-function narrow(map: ScoreMap, labels: Int32Array, count: number, mask: Uint8Array, focus: ArrayLike<number>, minArea: number): BBox[] {
+/** Narrow each region with enough `focus` pixels to them (changes the mask in place). */
+function narrow({ labels, count, mask }: FoundRegions, focus: ArrayLike<number>, minArea: number): void {
   const focused = new Int32Array(count);
   for (let i = 0; i < mask.length; i++) if (mask[i] && focus[i]) focused[labels[i]]++;
   const enough = Math.max(1, FOCUS_SHARE * minArea);
-  const boxes = new Map<number, { x0: number; y0: number; x1: number; y1: number; area: number; max: number }>();
-  for (let i = 0; i < mask.length; i++) {
-    if (!mask[i]) continue;
-    const l = labels[i];
-    if (focused[l] >= enough && !focus[i]) {
-      mask[i] = 0;
-      continue;
-    }
-    const x = i % map.width;
-    const y = (i - x) / map.width;
-    const b = boxes.get(l);
-    if (!b) boxes.set(l, { x0: x, y0: y, x1: x, y1: y, area: 1, max: map.data[i] });
-    else {
-      b.x0 = Math.min(b.x0, x);
-      b.x1 = Math.max(b.x1, x);
-      b.y1 = Math.max(b.y1, y);
-      b.area++;
-      b.max = Math.max(b.max, map.data[i]);
-    }
-  }
-  return [...boxes.values()]
-    .map((b) => ({ x: b.x0, y: b.y0, w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, area: b.area, maxScore: round6(b.max) }))
-    .sort((a, b) => b.area - a.area || a.y - b.y || a.x - b.x);
+  for (let i = 0; i < mask.length; i++) if (mask[i] && !focus[i] && focused[labels[i]] >= enough) mask[i] = 0;
 }
 
 /** Intersection over union of two binary masks; null when both are empty (as `iou` in methods/compare.py). */

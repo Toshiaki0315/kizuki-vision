@@ -12,8 +12,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 
 from methods import patchcore_cnn as cnn
-from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata
-from methods.refine import RefinedLocalization
+from methods.base import ScoreScale, VisualAnomalyDetectorBase, VisualMethodMetadata, clean_map
+from methods.refine import ALGORITHM_NOTE_EN, ALGORITHM_NOTE_JA, RefinedLocalization
 
 #: Folds used to measure distances of normal images the Gaussian did not see (score scale).
 REF_FOLDS = 5
@@ -62,7 +62,7 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
             "PatchCore が「全画像・全位置の正常パッチから一番近いもの」と比べるのに対し、PaDiM は「その位置にふつう何があるか」と比べます。"
             "CNN の広い視野で欠陥の周りまで距離が上がる分は、PatchCore (CNN) と同じく近傍 (3×3) の最大値との比を掛けて弱めます。"
             "距離マップを拡大・ガウスぼかしし、学習に使っていない正常画像の距離の分布で正規化します。"
-            "学習時に、学習画像の 2 割に疑似欠陥 (画像の別の場所の小片を色をずらして貼ったもの。部品のある画像では部品の上) を作り、残りで学習したモデルで、画素単位の手法 (PCA パッチ再構成・PaDiM-Lite・画素 Z スコア) で検出領域を絞ったときの IoU を比べます。いちばん良い手法 (どれも絞らないより良くなければ絞らない) を選び、判定はそのまま、検出した各領域をその手法も異常とした画素だけに絞って表示します (その画素がない領域はそのまま)。"
+            + ALGORITHM_NOTE_JA
         ),
         algorithm_en=(
             "Uses 100 randomly chosen dimensions of the same ResNet18 layer2 + layer3 features as PatchCore (CNN) "
@@ -72,7 +72,7 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
             "any image and any position, PaDiM asks what normally appears at that position. As in PatchCore (CNN), "
             "each distance is multiplied by its ratio to the highest of its 3x3 neighbours to cut the slopes the CNN's "
             "wide receptive field spreads around a defect. The distance map is upsampled, Gaussian-smoothed and normalized by the distances of normal images left out of the fit. "
-            "When fitting, synthetic defects (a small piece of the image pasted elsewhere with its colour shifted, on the part when there is one) are put into a fifth of the training images, and models fitted on the rest compare the IoU of the detected regions narrowed by a pixel-level method (PCA patch reconstruction, PaDiM-Lite, pixel z-score). The best one is chosen (none unless it beats the regions as they are); the verdict stays, and each detected region is shown narrowed to the pixels that method also flags (kept whole when it flags none)."
+            + ALGORITHM_NOTE_EN
         ),
         pros_ja=[
             "推論が速く、正常画像が増えてもメモリと時間がほぼ一定 (位置ごとの平均と共分散だけを持つ)",
@@ -150,7 +150,7 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         import torch.nn.functional as F
         n, gh, gw, d = grids.shape
         maps: List[np.ndarray] = []
-        sigma = max(4.0 * max(shape) / float(self.params["input_size"]), 0.5)
+        sigma = cnn.smoothing_sigma(shape, self.params["input_size"])
         for start in range(0, n, SCORE_BATCH):
             part = grids[start:start + SCORE_BATCH]
             dist = mahalanobis(part.reshape(len(part), -1, d), self.mean_, self.inv_cov_).reshape(len(part), 1, gh, gw)
@@ -176,8 +176,7 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         images = np.asarray(images)
         if len(images) == 0:
             return []
-        maps = self._maps_from_features(self._features(images), images.shape[1:3])
-        return [np.clip(np.nan_to_num(m, nan=0.0), 0.0, 1.0) for m in maps]
+        return [clean_map(m) for m in self._maps_from_features(self._features(images), images.shape[1:3])]
 
     def _held_out_maps(self, normal_images: np.ndarray, folds: List[np.ndarray]) -> List[np.ndarray]:
         """Held-out maps with the CNN run once; each fold refits only the Gaussians.

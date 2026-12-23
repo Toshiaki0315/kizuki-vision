@@ -1,6 +1,7 @@
 /** Slider state for one analysis result: everything here runs without the engine. */
 import { autoThreshold, iou, judge, regionScore, thresholdFromScores, type Judgement, type ScoreMap } from "./analysis";
 import type { AnalysisResult, FitResult, ImageResult } from "./engine";
+import { SettingCache } from "./settingCache";
 import { summarize, type Summary } from "./summary";
 
 export interface ImageEvaluation {
@@ -177,15 +178,8 @@ function clampArea(value: number): number {
 }
 
 /** Auto-threshold sessions of analysis results (all methods' checks), one per result and settings. */
-export class SessionCache {
-  private readonly sessions = new WeakMap<AnalysisResult, Map<string, Session>>();
-
-  get(result: AnalysisResult, minArea: number, allowedFpr: number): Session {
-    let perResult = this.sessions.get(result);
-    if (!perResult) this.sessions.set(result, (perResult = new Map()));
-    const key = `${minArea}:${allowedFpr}`;
-    let s = perResult.get(key);
-    if (!s) perResult.set(key, (s = new Session(result, minArea, allowedFpr)));
-    return s;
+export class SessionCache extends SettingCache<Session> {
+  constructor() {
+    super((result, minArea, allowedFpr) => new Session(result, minArea, allowedFpr));
   }
 }

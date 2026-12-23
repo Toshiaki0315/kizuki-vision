@@ -16,6 +16,29 @@ export function appHeader(t: Tr, onToggleLang: () => void): HTMLElement {
   );
 }
 
+export interface SelectOption {
+  value: string | number;
+  label: string;
+  selected: boolean;
+}
+
+/** A labelled drop-down list, with `hint` as its tooltip. */
+export function selectField(
+  label: string,
+  hint: string,
+  options: SelectOption[],
+  onChange: (value: string) => void,
+  { cls = "field", disabled = false }: { cls?: string; disabled?: boolean } = {},
+): HTMLElement {
+  const select = h(
+    "select",
+    { "aria-label": label, disabled },
+    ...options.map((o) => h("option", { value: o.value, selected: o.selected }, o.label)),
+  );
+  select.addEventListener("change", () => onChange(select.value));
+  return h("label", { class: cls, title: hint }, h("span", {}, label), select);
+}
+
 /** A label and its value in a `<dl class="metrics">`. */
 export function metricRow(label: string, value: Node | string, cls = ""): HTMLElement[] {
   return [h("dt", {}, label), h("dd", { class: cls }, value)];

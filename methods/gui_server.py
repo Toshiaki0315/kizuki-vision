@@ -25,21 +25,20 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, TextIO, Tuple, TypeVar
 
 import numpy as np
 from PIL import Image
 
 from methods.base import CALIBRATION_STRATEGIES
 from methods.compare import expected_label, load_masks, pair_masks, pixel_auroc
+from methods.images import image_files, image_size, load_folder
 from methods.preprocess import PREPROCESSING, apply as preprocess_image
 from methods.registry import discover_methods, list_method_metadata
-from methods.run_method import image_files, image_size, load_folder
 
 DEFAULT_SIZE = 64
 MIN_SIZE, MAX_SIZE = 8, 512
 ENCODING = {"map": "u16le-base64", "mask": "u8-base64"}
-
 
 MAX_LOADED_DATASETS = 2  # decoded datasets kept in memory (one dataset at two sizes, say)
 # Fitted detectors kept per engine process, least recently used dropped first: every
@@ -80,6 +79,18 @@ class RequestError(ValueError):
     """A request the engine cannot serve; reported back as ``ok: false``."""
 
 
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+def _keep_recent(cache: Dict[K, V], key: K, value: V, limit: int) -> None:
+    """Store ``value`` as the most recently used entry (dicts keep insertion order), dropping the oldest over ``limit``."""
+    cache.pop(key, None)
+    cache[key] = value
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)))
+
+
 # --- encoding helpers --------------------------------------------------------
 
 def _map_b64(amap: np.ndarray) -> str:
@@ -106,19 +117,19 @@ def _png_base64(image: np.ndarray) -> str:
 
 # --- datasets ------------------------------------------------------------------
 
-def _dataset_dir(path: str) -> Path:
-    root = Path(path)
-    if not (root / "train").is_dir() or not (root / "test").is_dir():
-        raise RequestError(f"Not a dataset (needs train/ and test/): {path}")
-    return root
-
-
 def _image_names(folder: Path) -> List[str]:
     return [p.name for p in image_files(folder)]
 
 
 def _is_dataset(path: Path) -> bool:
     return (path / "train").is_dir() and (path / "test").is_dir()
+
+
+def _dataset_dir(path: str) -> Path:
+    root = Path(path)
+    if not _is_dataset(root):
+        raise RequestError(f"Not a dataset (needs train/ and test/): {path}")
+    return root
 
 
 def describe_dataset(d: Path) -> Dict[str, Any]:
@@ -192,13 +203,33 @@ def _signature(root: Path) -> Signature:
     return tuple(out)
 
 
+def _source_aspect(root: Path) -> float:
+    """Width / height of the dataset's first test (else training) image."""
+    for folder in (root / "test", root / "train"):
+        names = _image_names(folder)
+        if names:
+            width, height = image_size(folder / names[0])
+            return round(width / height, 6)
+    return 1.0
+
+
 def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -> LoadedDataset:
+    """The dataset as the methods see it: from the cache unless its files changed."""
     key = (str(root.resolve()), size, preprocess)
     signature = _signature(root)
     loaded = state.images.get(key)
-    if loaded is not None and loaded.signature == signature:
-        state.images[key] = state.images.pop(key)  # most recently used goes last
-        return loaded
+    if loaded is None or loaded.signature != signature:
+        loaded = _read_dataset(root, size, preprocess, signature)
+    _keep_recent(state.images, key, loaded, MAX_LOADED_DATASETS)
+    return loaded
+
+
+def load_dataset(path: str, size: int, preprocess: str = "none") -> LoadedDataset:
+    """The dataset folder ``path`` as the GUI's analyses see it (for the tools)."""
+    return _load(EngineState(), _dataset_dir(path), size, preprocess)
+
+
+def _read_dataset(root: Path, size: int, preprocess: str, signature: Signature) -> LoadedDataset:
     aspect = _source_aspect(root)
     width, height = analysis_shape(aspect, size)
     train = load_folder(str(root / "train"), (width, height))
@@ -216,7 +247,7 @@ def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -
             if mask is not None:
                 masks[name] = mask
         test = moved
-    loaded = LoadedDataset(
+    return LoadedDataset(
         signature=signature, width=width, height=height, aspect=aspect,
         train=np.stack([im for _, im in train]),
         train_names=[name for name, _ in train],
@@ -225,11 +256,6 @@ def _load(state: EngineState, root: Path, size: int, preprocess: str = "none") -
         masks=masks,
         gt_mask={name: _mask_b64(m) for name, m in masks.items()},
     )
-    state.images.pop(key, None)
-    state.images[key] = loaded
-    while len(state.images) > MAX_LOADED_DATASETS:
-        state.images.pop(next(iter(state.images)))
-    return loaded
 
 
 def _exclusions(req: Dict[str, Any], data: LoadedDataset) -> Tuple[str, ...]:
@@ -243,140 +269,140 @@ def _exclusions(req: Dict[str, Any], data: LoadedDataset) -> Tuple[str, ...]:
     return excluded
 
 
-def _fit_loaded(state: EngineState, req: Dict[str, Any]) -> Tuple[Dict[str, Any], Any, LoadedDataset]:
+@dataclass
+class Fit:
+    """A fitted detector with the data it was fitted on, and how that went."""
+    detector: Any
+    data: LoadedDataset
+    method: str
+    #: Names of the training images in the fit, in the order of its calibration maps, and of the left-out ones.
+    train_names: List[str]
+    excluded: List[str]
+    fit_ms: float
+    cached: bool
+
+
+def _fitted(state: EngineState, req: Dict[str, Any]) -> Fit:
+    """The detector a request asks for: from the cache, or fitted now."""
     method, root, size, calibration, preprocess = _params(req)
     data = _load(state, root, size, preprocess)
     excluded = _exclusions(req, data)
-    kept = [i for i, name in enumerate(data.train_names) if name not in excluded]
-    left_out = [i for i, name in enumerate(data.train_names) if name in excluded]
     key = (method, str(root.resolve()), size, calibration, preprocess, excluded, data.signature)
-    cached = key in state.detectors
+    det = state.detectors.get(key)
+    cached = det is not None
     if not cached:
         # Fits of files that changed since; fits with other exclusions stay.
         for old in [k for k in state.detectors if k[:6] == key[:6]]:
             state.detectors.pop(old)
-            state.fit_ms.pop(old, None)
+        kept = [i for i, name in enumerate(data.train_names) if name not in excluded]
         t0 = time.perf_counter()
         det = discover_methods()[method]().fit_calibrate(data.train[kept], strategy=calibration)
         state.fit_ms[key] = round((time.perf_counter() - t0) * 1000.0, 2)
-        state.detectors[key] = det
-    # Most recently used last (dicts keep insertion order).
-    det = state.detectors[key] = state.detectors.pop(key)
-    while len(state.detectors) > MAX_DETECTORS:
-        oldest = next(iter(state.detectors))
-        state.detectors.pop(oldest)
-        state.fit_ms.pop(oldest, None)
+    _keep_recent(state.detectors, key, det, MAX_DETECTORS)
+    for old in state.fit_ms.keys() - state.detectors.keys():
+        state.fit_ms.pop(old)
+    return Fit(
+        detector=det, data=data, method=method,
+        train_names=[n for n in data.train_names if n not in excluded], excluded=list(excluded),
+        fit_ms=state.fit_ms[key], cached=cached,
+    )
+
+
+def _fit_response(fit: Fit) -> Dict[str, Any]:
+    det, data = fit.detector, fit.data
+    left_out = [img for name, img in zip(data.train_names, data.train) if name in fit.excluded]
     return {
-        "method": method,
+        "method": fit.method,
         "width": data.width,
         "height": data.height,
         "auto_threshold": det.auto_threshold_,
         "calibration": det.calibration_,
         "calibration_maps": [_map_b64(m) for m in det.calibration_maps_],
         # Names of the training images behind `calibration_maps`, in the same order.
-        "train_names": [data.train_names[i] for i in kept],
+        "train_names": fit.train_names,
         # Left-out training images, scored by this model (which never saw them).
-        "excluded": list(excluded),
-        "excluded_maps": [_map_b64(m) for m in _maps_in_chunks(det, data.train[left_out])],
-        "fit_ms": state.fit_ms[key],
-        "cached": cached,
+        "excluded": fit.excluded,
+        "excluded_maps": [_map_b64(m) for m in _in_chunks(det.anomaly_maps, left_out)],
+        "fit_ms": fit.fit_ms,
+        "cached": fit.cached,
         # How the CNN methods narrow their defect regions (methods/refine.py); None for the others.
         "refine": getattr(det, "refine_", None),
-    }, det, data
+    }
 
 
 def _fit(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
-    return _fit_loaded(state, req)[0]
+    return _fit_response(_fitted(state, req))
 
 
-def _source_aspect(root: Path) -> float:
-    """Width / height of the dataset's first test (else training) image."""
-    for folder in (root / "test", root / "train"):
-        names = _image_names(folder)
-        if names:
-            width, height = image_size(folder / names[0])
-            return round(width / height, 6)
-    return 1.0
-
-
-def _maps_in_chunks(det: Any, images: Sequence[np.ndarray]) -> List[np.ndarray]:
-    """``det.anomaly_maps`` over at most INFER_CHUNK images at a time.
+def _in_chunks(run: Callable[..., List[Any]], images: Sequence[np.ndarray], *aligned: Sequence[Any]) -> List[Any]:
+    """``run(images, *aligned)`` over at most INFER_CHUNK images at a time.
 
     CNN methods keep the features of every image they are given until the maps
     are done (about 1.5 MB an image at their input size), so one call for a
     large test folder could run out of memory; chunks of INFER_CHUNK still
     batch well on the GPU.
     """
-    maps: List[np.ndarray] = []
-    for start in range(0, len(images), INFER_CHUNK):
-        maps.extend(det.anomaly_maps(np.stack(images[start:start + INFER_CHUNK])))
-    return maps
-
-
-def _focus_in_chunks(det: Any, images: Sequence[np.ndarray]) -> List[Optional[np.ndarray]]:
-    """``det.focus_masks`` (the pixels its regions narrow to) over INFER_CHUNK images at a time."""
-    focus: List[Optional[np.ndarray]] = []
-    for start in range(0, len(images), INFER_CHUNK):
-        focus.extend(det.focus_masks(np.stack(images[start:start + INFER_CHUNK])))
-    return focus
-
-
-def _mean_png(data: LoadedDataset, names: Sequence[str]) -> str:
-    """PNG of the average of the training images ``names``."""
-    used = set(names)
-    return _png_base64(np.mean(data.train[[i for i, n in enumerate(data.train_names) if n in used]], axis=0))
-
-
-def _nearest_in_chunks(
-    det: Any, images: Sequence[np.ndarray], maps: Sequence[np.ndarray], names: Sequence[str]
-) -> List[Optional[Dict[str, Any]]]:
-    """``det.nearest_normal`` over INFER_CHUNK images at a time, with the training image's name for its index."""
-    if det.COMPARES != "nearest":
-        return [None] * len(images)
-    found: List[Optional[Dict[str, Any]]] = []
+    out: List[Any] = []
     for start in range(0, len(images), INFER_CHUNK):
         part = slice(start, start + INFER_CHUNK)
-        found.extend(det.nearest_normal(np.stack(images[part]), maps[part]))
-    return [None if n is None else {"image": names[n["index"]], "box": n["box"], "at": n["at"]} for n in found]
+        out.extend(run(np.stack(images[part]), *(a[part] for a in aligned)))
+    return out
+
+
+def _mean_png(fit: Fit) -> str:
+    """PNG of the average of the training images in the fit."""
+    used = set(fit.train_names)
+    return _png_base64(np.mean(fit.data.train[[i for i, n in enumerate(fit.data.train_names) if n in used]], axis=0))
+
+
+def _nearest(fit: Fit, images: Sequence[np.ndarray], maps: Sequence[np.ndarray]) -> List[Optional[Dict[str, Any]]]:
+    """``nearest_normal`` of every image, with the training image's name for its index."""
+    if fit.detector.COMPARES != "nearest":
+        return [None] * len(images)
+    found = _in_chunks(fit.detector.nearest_normal, images, maps)
+    return [
+        None if n is None else {"image": fit.train_names[n["index"]], "box": n["box"], "at": n["at"]} for n in found
+    ]
 
 
 def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
-    fit, det, data = _fit_loaded(state, req)
-    images = []
-    maps = []
+    fit = _fitted(state, req)
+    det, data = fit.detector, fit.data
+    fit_response = _fit_response(fit)
+    names, tests = [name for name, _ in data.test], [img for _, img in data.test]
     t0 = time.perf_counter()
-    amaps = _maps_in_chunks(det, [img for _, img in data.test])
-    focus = _focus_in_chunks(det, [img for _, img in data.test])
-    infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(amaps), 1), 2)
-    nearest = _nearest_in_chunks(det, [img for _, img in data.test], amaps, fit["train_names"])
-    for (name, _img), amap, fmask, near in zip(data.test, amaps, focus, nearest):
-        maps.append((name, amap))
-        images.append({
-            "image": name,
-            "expected": expected_label(name),
-            "input_png": data.input_png[name],
-            "anomaly_map": _map_b64(amap),
-            "gt_mask": data.gt_mask.get(name),
-            # Pixels each defect region narrows to (methods/refine.py); None: shown as found.
-            "focus_mask": None if fmask is None else _mask_b64(fmask),
-            # The normal image its most anomalous place was compared with; None: none in particular.
-            "nearest": near,
-            "inference_ms": infer_ms,
-        })
+    maps = _in_chunks(det.anomaly_maps, tests)
+    focus = _in_chunks(det.focus_masks, tests)
+    infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(maps), 1), 2)
+    nearest = _nearest(fit, tests, maps)
     compared = {n["image"] for n in nearest if n is not None}
     return {
-        "fit": fit,
-        "images": images,
+        "fit": fit_response,
+        "images": [
+            {
+                "image": name,
+                "expected": expected_label(name),
+                "input_png": data.input_png[name],
+                "anomaly_map": _map_b64(amap),
+                "gt_mask": data.gt_mask.get(name),
+                # Pixels each defect region narrows to (methods/refine.py); None: shown as found.
+                "focus_mask": None if fmask is None else _mask_b64(fmask),
+                # The normal image its most anomalous place was compared with; None: none in particular.
+                "nearest": near,
+                "inference_ms": infer_ms,
+            }
+            for name, amap, fmask, near in zip(names, maps, focus, nearest)
+        ],
         "aspect": data.aspect,
         "encoding": ENCODING,
         "compares": det.COMPARES,  # see VisualAnomalyDetectorBase.COMPARES
         # What the normal images look like on average, for methods that compare place by place.
-        "mean_png": _mean_png(data, fit["train_names"]) if det.COMPARES == "position" else None,
+        "mean_png": _mean_png(fit) if det.COMPARES == "position" else None,
         "normal_png": {
             name: _png_base64(img) for name, img in zip(data.train_names, data.train) if name in compared
         },
         # Threshold-free, so computed once here with the same function as `make compare`.
-        "pixel_auroc": pixel_auroc(maps, data.masks),
+        "pixel_auroc": pixel_auroc(list(zip(names, maps)), data.masks),
     }
 
 

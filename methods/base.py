@@ -257,6 +257,11 @@ class VisualMethodMetadata:
         }
 
 
+def clean_map(amap: np.ndarray) -> np.ndarray:
+    """``amap`` with NaN -> 0 and values clipped to [0, 1]."""
+    return np.clip(np.nan_to_num(np.asarray(amap, dtype=float), nan=0.0), 0.0, 1.0)
+
+
 def peak_position(amap: np.ndarray) -> Optional[Tuple[int, int]]:
     """``(y, x)`` of the most anomalous pixel; None when nothing stands out at all."""
     amap = np.asarray(amap)
@@ -288,9 +293,8 @@ class VisualAnomalyDetectorBase(ABC):
         """Return normalized anomaly heatmap of shape (H, W) in [0, 1]."""
 
     def anomaly_map(self, image: np.ndarray) -> np.ndarray:
-        """``score_map`` with NaN -> 0 and values clipped to [0, 1]."""
-        amap = np.asarray(self.score_map(image), dtype=float)
-        return np.clip(np.nan_to_num(amap, nan=0.0), 0.0, 1.0)
+        """``clean_map`` of the ``score_map``."""
+        return clean_map(self.score_map(image))
 
     def anomaly_maps(self, images: np.ndarray) -> List[np.ndarray]:
         """``anomaly_map`` of every image; methods that batch well (CNN) override this."""
@@ -321,14 +325,19 @@ class VisualAnomalyDetectorBase(ABC):
         The threshold is the smallest one at which every given normal image is
         judged OK with ``min_defect_area=min_area`` (see ``compute_auto_threshold``).
         """
-        maps = [self.anomaly_map(im) for im in normal_images]
+        self._set_calibration([self.anomaly_map(im) for im in normal_images], "external", 1, min_area, allowed_fpr)
+        return self
+
+    def _set_calibration(
+        self, maps: List[np.ndarray], strategy: str, folds: int, min_area: int, allowed_fpr: float
+    ) -> None:
+        """The auto threshold from the ``maps`` of the normal images, and how they were made."""
         self.calibration_maps_ = maps
         self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area, allowed_fpr=allowed_fpr)
         self.calibration_ = {
-            "strategy": "external", "folds": 1, "n_images": len(normal_images), "min_area": int(min_area),
+            "strategy": strategy, "folds": folds, "n_images": len(maps), "min_area": int(min_area),
             "allowed_fpr": float(allowed_fpr),
         }
-        return self
 
     def fit_calibrate(
         self,
@@ -359,12 +368,7 @@ class VisualAnomalyDetectorBase(ABC):
         maps = self._held_out_maps(normal_images, np.array_split(np.arange(n), k))
 
         self.fit(normal_images)
-        self.calibration_maps_ = maps
-        self.auto_threshold_ = compute_auto_threshold(maps, min_area=min_area, allowed_fpr=allowed_fpr)
-        self.calibration_ = {
-            "strategy": "loo" if k == n else "kfold", "folds": k, "n_images": n, "min_area": int(min_area),
-            "allowed_fpr": float(allowed_fpr),
-        }
+        self._set_calibration(maps, "loo" if k == n else "kfold", k, min_area, allowed_fpr)
         return self
 
     def _held_out_maps(self, normal_images: np.ndarray, folds: List[np.ndarray]) -> List[np.ndarray]:
@@ -386,6 +390,15 @@ class VisualAnomalyDetectorBase(ABC):
         min_defect_area: int = 20,
     ) -> Dict[str, Any]:
         """Verdict on one image, with its defect regions as the GUI shows them (narrowed to ``focus_masks``)."""
+        return self.detect_with_map(image, score_threshold, min_defect_area)[0]
+
+    def detect_with_map(
+        self,
+        image: np.ndarray,
+        score_threshold: Optional[float] = None,
+        min_defect_area: int = 20,
+    ) -> Tuple[Dict[str, Any], np.ndarray]:
+        """``detect``, and the anomaly map the verdict comes from."""
         t0 = time.perf_counter()
         amap = self.anomaly_map(image)
         infer_ms = (time.perf_counter() - t0) * 1000.0
@@ -409,4 +422,4 @@ class VisualAnomalyDetectorBase(ABC):
             "defect_area": int(sum(b["area"] for b in bboxes)),
             "bboxes": bboxes,
             "inference_ms": round(infer_ms, 2),
-        }
+        }, amap

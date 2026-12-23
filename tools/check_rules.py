@@ -214,7 +214,7 @@ def fit_dataset(path: str, size: int, preprocess: str, min_area: int, fpr: float
     from methods.compare import auroc, pixel_auroc
     from methods.registry import discover_methods
 
-    data = gs._load(gs.EngineState(), gs._dataset_dir(path), size, preprocess)
+    data = gs.load_dataset(path, size, preprocess)
     images = dict(zip(data.train_names, data.train))
     tests = dict(data.test)
     images.update({"ok_mix_" + n: img for n, img in tests.items()})
