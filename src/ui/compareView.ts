@@ -12,9 +12,9 @@ export interface CompareSort {
   dir: SortDir;
 }
 
-/** "128 px・Align" */
+/** "128 px · Align" */
 export function settingLabel(t: Tr, st: Setting): string {
-  return `${st.size} px・${t(preprocessLabelKey(st.preprocess))}`;
+  return `${st.size} px${t("partSeparator")}${t(preprocessLabelKey(st.preprocess))}`;
 }
 
 /** Sorting by `key`: the other way round when it is the current key, else best first. */
@@ -64,7 +64,7 @@ export function compareControls(t: Tr, a: ControlsArgs): HTMLElement {
 
 /** What a recommendation rests on: the accuracy with its interval, and the time per image. */
 function keyFigures(t: Tr, row: CompareRow): string {
-  return `${t("colAccuracy")} ${pct(row.accuracy)} (${t("ciLabel")} ${ciRange(row.ci.accuracy)})、${t("inferShort")} ${fmt(row.inferMs, 1, " ms")}`;
+  return `${t("colAccuracy")} ${pct(row.accuracy)} (${t("ciLabel")} ${ciRange(row.ci.accuracy)})${t("listSeparator")}${t("inferShort")} ${fmt(row.inferMs, 1, " ms")}`;
 }
 
 /** The method to use (accurate first, then fast), with a button to switch to it. */
@@ -79,7 +79,7 @@ export function recommendation(
   const rec = recommend(rows);
   if (!rec) return [];
   const row = rows.find((r) => r.method === rec.method)!;
-  const list = rec.contenders.filter((m) => m !== rec.method).map(name).join("、");
+  const list = rec.contenders.filter((m) => m !== rec.method).map(name).join(t("listSeparator"));
   const why = {
     clear: () => t("recommendClear"),
     fastest: () => t("recommendTiedFastest", { others: list }),
@@ -106,7 +106,7 @@ export function recommendation(
 
 export interface SearchOutcome {
   results: SettingRows[];
-  /** "setting・method" of the analyses that failed. */
+  /** "setting · method" of the analyses that failed. */
   errors: string[];
   /** The min area or the allowed false-positive rate changed since. */
   stale: boolean;
@@ -123,7 +123,7 @@ export function searchResult(
 ): HTMLElement[] {
   const rec = recommendSetting(s.results);
   const inUse = (p: SettingPick) => sameSetting(p.setting, current.setting) && p.row.method === current.method;
-  const label = (p: SettingPick) => `${settingLabel(t, p.setting)}・${name(p.row.method)}`;
+  const label = (p: SettingPick) => `${settingLabel(t, p.setting)}${t("partSeparator")}${name(p.row.method)}`;
   const others = rec ? rec.contenders.length - 1 : 0;
   const why = !rec
     ? ""
@@ -177,7 +177,7 @@ export function searchResult(
         : h("p", { class: "muted" }, t("searchNoLabels")),
       why ? h("p", { class: "hint" }, why) : null,
       s.stale ? h("p", { class: "search-stale" }, t("searchStale")) : null,
-      s.errors.length ? h("p", { class: "error-text" }, t("searchErrors", { list: s.errors.join("、") })) : null,
+      s.errors.length ? h("p", { class: "error-text" }, t("searchErrors", { list: s.errors.join(t("listSeparator")) })) : null,
       rec
         ? inUse(rec.pick)
           ? h("span", { class: "muted" }, t("searchInUse"))

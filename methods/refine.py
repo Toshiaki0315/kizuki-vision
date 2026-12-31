@@ -3,8 +3,8 @@
 A CNN feature sees a wide neighbourhood, so a defect of a few pixels shows up as
 a hill several times its size. The judgement stays the CNN's; each region it
 reports keeps only the pixels a pixel-level method also flags (its "focus":
-map >= its own auto threshold), or stays whole when that method flags too few of
-them (``base.FOCUS_SHARE``). Which method narrows best, or none, depends on the
+map >= its own auto threshold, less the reactions of ``trusted_focus``), or
+stays whole when too few of them are left (``base.FOCUS_SHARE``). Which method narrows best, or none, depends on the
 parts (it helps on printed boards, hurts on screws): it is chosen per dataset
 without defect images, by the IoU on synthetic defects pasted into held-out
 training images.
@@ -17,6 +17,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from scipy import ndimage
+
 from methods.base import _label_regions, defect_mask, narrow_labels
 from methods.preprocess import foreground_mask
 
@@ -28,8 +30,15 @@ MIN_IMAGES = 5
 VAL_SHARE = 0.2
 #: At least this many synthetic defects.
 SYNTHETIC = 12
-#: A method must beat keeping the regions whole by this much mean IoU.
-MARGIN = 0.02
+#: A method must beat keeping the regions whole by this much mean IoU. Where narrowing
+#: hurts the real defects (screws) the gain stayed under 0.04, elsewhere it was over 0.25.
+MARGIN = 0.1
+#: Reactions of a pixel-level method within this many pixels are compared (``trusted_focus``).
+FOCUS_RADIUS = 12
+#: A reaction weaker than this share of the strongest one nearby is texture, not the defect.
+MIN_STRENGTH = 0.5
+#: The defect is where the CNN map comes this close to its highest value nearby.
+PEAK_SHARE = 0.98
 #: Positions tried to place a synthetic defect on the part.
 PLACEMENT_TRIES = 20
 #: Range of the colour shift of a synthetic defect (per channel, either sign).
@@ -39,15 +48,17 @@ SHIFT = (0.08, 0.2)
 ALGORITHM_NOTE_JA = (
     "学習時に、学習画像の 2 割に疑似欠陥 (画像の別の場所の小片を色をずらして貼ったもの。部品のある画像では部品の上) を作り、"
     "残りで学習したモデルで、画素単位の手法 (PCA パッチ再構成・PaDiM-Lite・画素 Z スコア) で検出領域を絞ったときの IoU を比べます。"
-    "いちばん良い手法 (どれも絞らないより良くなければ絞らない) を選び、判定はそのまま、検出した各領域をその手法も異常とした画素だけに絞って"
-    "表示します (その画素がない領域はそのまま)。"
+    "いちばん良い手法 (どれも絞らないよりはっきり良くなければ絞らない) を選び、判定はそのまま、検出した各領域をその手法も異常とした画素だけに絞って"
+    "表示します。近くの強い反応に比べて弱い反応と、異常度の山の頂上から離れた反応は、模様とみなして使いません (使える画素が少ない領域はそのまま)。"
 )
 ALGORITHM_NOTE_EN = (
     "When fitting, synthetic defects (a small piece of the image pasted elsewhere with its colour shifted, on the "
     "part when there is one) are put into a fifth of the training images, and models fitted on the rest compare the "
     "IoU of the detected regions narrowed by a pixel-level method (PCA patch reconstruction, PaDiM-Lite, pixel "
-    "z-score). The best one is chosen (none unless it beats the regions as they are); the verdict stays, and each "
-    "detected region is shown narrowed to the pixels that method also flags (kept whole when it flags none)."
+    "z-score). The best one is chosen (none unless it clearly beats the regions as they are); the verdict stays, and "
+    "each detected region is shown narrowed to the pixels that method also flags. Reactions much weaker than one "
+    "nearby, or away from the top of the anomaly hill, are taken for texture and left out (a region with too few "
+    "pixels left stays whole)."
 )
 
 
@@ -61,6 +72,33 @@ def refine_regions(mask: np.ndarray, focus: Optional[np.ndarray], min_area: int)
         return mask.copy()
     labels, count, _ = _label_regions(mask)
     return narrow_labels(labels, count, focus, min_area) > 0
+
+
+def trusted_focus(flagged: np.ndarray, strength: np.ndarray, amap: np.ndarray) -> np.ndarray:
+    """``flagged`` without the connected parts that are probably not the defect.
+
+    ``strength`` is the map of the pixel-level method that flagged the pixels,
+    ``amap`` the map of the detector to narrow. A part goes when the method
+    reacts far more strongly nearby (``MIN_STRENGTH``), or when it lies on the
+    slope of the detector's hill and not at its top (``PEAK_SHARE``).
+    """
+    labels, count, _ = _label_regions(flagged)
+    if count == 0:
+        return np.zeros(labels.shape, dtype=bool)
+    size = 2 * FOCUS_RADIUS + 1
+
+    def best_share(values: np.ndarray, nearby: np.ndarray) -> np.ndarray:
+        highest = np.maximum(ndimage.maximum_filter(nearby, size=size), 1e-9)
+        return ndimage.maximum(values / highest, labels, np.arange(1, count + 1))
+
+    strong = best_share(strength, np.where(flagged, strength, 0.0)) >= MIN_STRENGTH
+    at_top = best_share(amap, amap) >= PEAK_SHARE
+    return np.concatenate([[False], strong & at_top])[labels]
+
+
+def _focus(refiner: Any, images: np.ndarray, maps: Sequence[np.ndarray], threshold: float) -> List[np.ndarray]:
+    """What ``refiner`` flags on each image at ``threshold``, as far as it can be trusted; ``maps`` are the detector's."""
+    return [trusted_focus(m >= threshold, m, a) for m, a in zip(refiner.anomaly_maps(images), maps)]
 
 
 def _box(rng: np.random.Generator) -> Tuple[int, int]:
@@ -104,25 +142,31 @@ def _iou(pred: np.ndarray, gt: np.ndarray) -> float:
     return float(np.logical_and(pred, gt).sum() / union) if union else 0.0
 
 
+def can_choose(n_images: int) -> bool:
+    """Whether there are enough training images to hold some out for the choice."""
+    return n_images >= MIN_IMAGES
+
+
 def choose_refiner(
-    fit_detector: Callable[[np.ndarray], Any],
+    fit_first: Callable[[int], Any],
+    threshold: float,
+    refiners: Dict[str, Any],
     images: np.ndarray,
     min_area: int,
-    allowed_fpr: float,
     seed: int,
-    candidates: Sequence[str] = CANDIDATES,
 ) -> Tuple[Optional[str], Dict[str, float]]:
-    """The candidate that narrows best on synthetic defects (None: keep the regions), and every mean IoU.
+    """The refiner that narrows best on synthetic defects (None: keep the regions), and every mean IoU.
 
-    ``fit_detector`` fits and calibrates the method to narrow on the images it
-    is given. ``"none"`` in the scores is the IoU of its regions as they are.
+    ``fit_first(k)`` is the detector to narrow fitted on the first ``k`` images;
+    ``threshold`` is the auto threshold it has when fitted on all of them, and
+    ``refiners`` are the candidates fitted and calibrated on all of them. The
+    models compared here have not seen the images with the synthetic defects,
+    but use those thresholds: the ones in use later (with ten images, a
+    threshold from eight can be several times higher). ``"none"`` in the scores
+    is the IoU of the detector's regions as they are.
     """
-    from methods.registry import discover_methods
-
     images = np.asarray(images)
     n = len(images)
-    if n < MIN_IMAGES:
-        return None, {}
     n_val = max(1, int(round(n * VAL_SHARE)))
     fit_part, held = images[:-n_val], images[-n_val:]
     rng = np.random.default_rng(seed)
@@ -130,15 +174,17 @@ def choose_refiner(
     x = np.stack([im for im, _ in pasted])
     truth = [m for _, m in pasted]
 
-    det = fit_detector(fit_part)
-    regions = [defect_mask(m >= det.auto_threshold_, min_area) for m in det.anomaly_maps(x)]
-    scores = {"none": float(np.mean([_iou(r, t) for r, t in zip(regions, truth)]))}
-    registry = discover_methods()
-    for mid in candidates:
-        ref = registry[mid]().fit_calibrate(fit_part, min_area=min_area, allowed_fpr=allowed_fpr)
-        focus = [m >= ref.auto_threshold_ for m in ref.anomaly_maps(x)]
-        scores[mid] = float(np.mean([_iou(refine_regions(r, f, min_area), t) for r, f, t in zip(regions, focus, truth)]))
-    best = max(candidates, key=lambda k: scores[k])
+    maps = fit_first(n - n_val).anomaly_maps(x)
+    regions = [defect_mask(m >= threshold, min_area) for m in maps]
+
+    def mean_iou(found: Sequence[np.ndarray]) -> float:
+        return float(np.mean([_iou(f, t) for f, t in zip(found, truth)]))
+
+    scores = {"none": mean_iou(regions)}
+    for mid, refiner in refiners.items():
+        focus = _focus(type(refiner)(refiner.params).fit(fit_part), x, maps, refiner.auto_threshold_)
+        scores[mid] = mean_iou([refine_regions(r, f, min_area) for r, f in zip(regions, focus)])
+    best = max(refiners, key=lambda k: scores[k])
     choice = best if scores[best] > scores["none"] + MARGIN else None
     return choice, {k: round(v, 4) for k, v in scores.items()}
 
@@ -154,6 +200,16 @@ class RefinedLocalization:
 
     refine_: Optional[Dict[str, Any]] = None
     refiner_: Any = None
+    #: ``(training images, ...)`` a detector keeps from its calibration for ``fit`` and ``_fit_first``.
+    _shared: Any = None
+
+    def _shared_for(self, images: np.ndarray) -> Any:
+        """What was kept for exactly these training images; None if nothing."""
+        return self._shared if self._shared is not None and self._shared[0] is images else None
+
+    def _fit_first(self, images: np.ndarray, k: int) -> Any:
+        """A detector fitted on ``images[:k]``; ones with expensive features take them from ``_shared``."""
+        return type(self)(self.params).fit(images[:k])  # type: ignore[attr-defined, call-arg]
 
     def fit_calibrate(
         self,
@@ -164,26 +220,32 @@ class RefinedLocalization:
         allowed_fpr: float = 0.0,
     ):
         options = dict(strategy=strategy, min_area=min_area, max_folds=max_folds, allowed_fpr=allowed_fpr)
-        super().fit_calibrate(normal_images, **options)  # type: ignore[misc]
         self.refine_, self.refiner_ = None, None
-        params: Dict[str, Any] = self.params  # type: ignore[attr-defined]
-        if not params.get("refine", False):
-            return self
-
-        def fit_plain(images: np.ndarray):
-            return type(self)({**params, "refine": False}).fit_calibrate(images, **options)
-
-        choice, scores = choose_refiner(fit_plain, normal_images, min_area, allowed_fpr, int(params.get("seed", 0)))
-        if scores:
-            self.refine_ = {"method": choice, "scores": scores}
-        if choice is not None:
-            from methods.registry import discover_methods
-
-            self.refiner_ = discover_methods()[choice]().fit_calibrate(normal_images, **options)
+        try:
+            super().fit_calibrate(normal_images, **options)  # type: ignore[misc]
+            if self.params.get("refine", False) and can_choose(len(normal_images)):  # type: ignore[attr-defined]
+                self._choose(normal_images, options)
+        finally:
+            self._shared = None  # the features of every training image: not needed any more
         return self
 
-    def focus_masks(self, images: np.ndarray) -> List[Optional[np.ndarray]]:
+    def _choose(self, normal_images: np.ndarray, options: Dict[str, Any]) -> None:
+        from methods.registry import discover_methods
+
+        registry = discover_methods()
+        refiners = {mid: registry[mid]().fit_calibrate(normal_images, **options) for mid in CANDIDATES}
+        choice, scores = choose_refiner(
+            lambda k: self._fit_first(normal_images, k),
+            self.auto_threshold_,  # type: ignore[attr-defined]
+            refiners,
+            normal_images,
+            options["min_area"],
+            int(self.params.get("seed", 0)),  # type: ignore[attr-defined]
+        )
+        self.refine_ = {"method": choice, "scores": scores}
+        self.refiner_ = refiners.get(choice)
+
+    def focus_masks(self, images: np.ndarray, maps: Sequence[np.ndarray]) -> List[Optional[np.ndarray]]:
         if self.refiner_ is None:
             return [None] * len(images)
-        threshold = self.refiner_.auto_threshold_
-        return [m >= threshold for m in self.refiner_.anomaly_maps(np.asarray(images))]
+        return list(_focus(self.refiner_, np.asarray(images), maps, self.refiner_.auto_threshold_))

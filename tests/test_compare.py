@@ -315,7 +315,7 @@ def test_iou_uses_the_regions_narrowed_to_the_detector_focus(monkeypatch):
     plain = compare.compare_methods(train, tests, method_ids=["pixel_zscore"], masks=masks)["methods"][0]
     focus = np.zeros((32, 32), dtype=bool)
     focus[8:16, :] = True  # the upper half of the defect only
-    monkeypatch.setattr(PixelZscoreDetector, "focus_masks", lambda self, images: [focus] * len(images))
+    monkeypatch.setattr(PixelZscoreDetector, "focus_masks", lambda self, images, maps: [focus] * len(images))
     m = compare.compare_methods(train, tests, method_ids=["pixel_zscore"], masks=masks)["methods"][0]
     assert m["mean_iou"] == pytest.approx(0.5, abs=0.05)
     assert m["mean_iou"] < plain["mean_iou"]

@@ -741,7 +741,7 @@ export class App {
     const s = this.session;
     this.refs.compared.hidden = true; // shown again with a test image
     if (!s) return;
-    this.refs.summary.replaceChildren(...summaryMetrics(this.t, this.lang, s, (id) => this.methodName(id)));
+    this.refs.summary.replaceChildren(...summaryMetrics(this.t, s, (id) => this.methodName(id)));
     if (this.listMode === "train") this.training.render(s);
     else if (this.listMode === "labels") this.updateLabels(s);
     else this.updateTest(s);

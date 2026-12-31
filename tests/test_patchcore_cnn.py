@@ -79,11 +79,24 @@ def test_fit_calibrate_reuses_features(monkeypatch):
     assert calls == [6]  # once for all folds and the final fit
     assert len(det.calibration_maps_) == 6
     assert 0.05 <= det.auto_threshold_ <= 0.99
-    # Choosing how to narrow the regions: one more fit on 5 images, then 12 synthetic defects.
+    # Choosing how to narrow the regions only adds the 12 synthetic defects.
     calls.clear()
     det = pc.PatchcoreCnnDetector().fit_calibrate(_normals(6))
-    assert calls == [6, 5, 12]
+    assert calls == [6, 12]
+    assert det._shared is None  # the features are not kept
     assert set(det.refine_["scores"]) == {"none", "pca_patch", "padim_lite", "pixel_zscore"}
+
+
+def test_a_model_of_the_first_images_never_holds_the_others():
+    imgs = _normals(6)
+    det = pc.PatchcoreCnnDetector({"coreset_ratio": 1.0, "refine": False})
+    det._held_out_maps(imgs, np.array_split(np.arange(6), 3))
+    shared = det._fit_first(imgs, 4)
+    assert set(shared.owner_.tolist()) == {0, 1, 2, 3}
+    # The same as fitting on them, features taken from the calibration or not.
+    plain = pc.PatchcoreCnnDetector({"coreset_ratio": 1.0})._fit_first(imgs, 4)
+    probe = _normals(1, seed=9)[0]
+    np.testing.assert_allclose(shared.anomaly_map(probe), plain.anomaly_map(probe), atol=1e-5)
 
 
 def test_single_training_image_still_fits():

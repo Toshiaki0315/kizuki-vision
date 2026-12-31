@@ -372,7 +372,7 @@ def _analyze_all(state: EngineState, req: Dict[str, Any]) -> Dict[str, Any]:
     names, tests = [name for name, _ in data.test], [img for _, img in data.test]
     t0 = time.perf_counter()
     maps = _in_chunks(det.anomaly_maps, tests)
-    focus = _in_chunks(det.focus_masks, tests)
+    focus = _in_chunks(det.focus_masks, tests, maps)
     infer_ms = round((time.perf_counter() - t0) * 1000.0 / max(len(maps), 1), 2)
     nearest = _nearest(fit, tests, maps)
     compared = {n["image"] for n in nearest if n is not None}

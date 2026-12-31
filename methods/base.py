@@ -300,8 +300,11 @@ class VisualAnomalyDetectorBase(ABC):
         """``anomaly_map`` of every image; methods that batch well (CNN) override this."""
         return [self.anomaly_map(im) for im in images]
 
-    def focus_masks(self, images: np.ndarray) -> List[Optional[np.ndarray]]:
-        """Per image, the pixels its defect regions narrow to (``refine.refine_regions``); None: as they are."""
+    def focus_masks(self, images: np.ndarray, maps: Sequence[np.ndarray]) -> List[Optional[np.ndarray]]:
+        """Per image, the pixels its defect regions narrow to (``refine.refine_regions``); None: as they are.
+
+        ``maps`` are the images' ``anomaly_maps``.
+        """
         return [None] * len(images)
 
     def nearest_normal(
@@ -407,7 +410,7 @@ class VisualAnomalyDetectorBase(ABC):
         mask = amap >= thr
         bboxes = extract_bboxes(mask, min_area=min_defect_area, score_map=amap)
         if bboxes:
-            focus = self.focus_masks(np.asarray(image)[None])[0]
+            focus = self.focus_masks(np.asarray(image)[None], [amap])[0]
             if focus is not None:
                 bboxes = extract_bboxes(mask, min_area=min_defect_area, score_map=amap, focus=focus)
         is_ng = len(bboxes) > 0

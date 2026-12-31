@@ -6,7 +6,7 @@ Gaussian of its position. Needs the same pretrained weights as PatchCore (CNN).
 """
 from __future__ import annotations
 
-from typing import Any, List, Tuple
+from typing import List, Tuple
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
@@ -162,12 +162,19 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
     # --- VisualAnomalyDetectorBase -------------------------------------------
 
     def fit(self, normal_images: np.ndarray):
-        cached = getattr(self, "_cached_fit", None)
-        self._cached_fit = None
-        if cached is not None and cached[0] is normal_images:
-            self.channels_, self.mean_, self.inv_cov_, self.scale_ = cached[1]
-            return self
-        return self._fit_features(self._features(normal_images))
+        shared = self._shared_for(normal_images)
+        if shared is None:
+            return self._fit_features(self._features(normal_images))
+        final = shared[2]
+        self.channels_, self.mean_, self.inv_cov_, self.scale_ = final.channels_, final.mean_, final.inv_cov_, final.scale_
+        return self
+
+    def _fit_first(self, images: np.ndarray, k: int) -> "PadimCnnDetector":
+        shared = self._shared_for(images)
+        if shared is None:
+            return super()._fit_first(images, k)
+        _, feats, final = shared
+        return type(self)(self.params)._fit_features(feats[:k], scale=final.scale_)
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
         return self._maps_from_features(self._features(image[None]), image.shape[:2])[0]
@@ -194,11 +201,6 @@ class PadimCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
             keep = torch.as_tensor(np.setdiff1d(np.arange(n), held))
             fold = type(self)(self.params)._fit_features(feats[keep], scale=final.scale_)
             maps.extend(fold._maps_from_features(feats[torch.as_tensor(np.asarray(held))], normal_images.shape[1:3]))
-        # The final fit() reuses this model instead of running the CNN again.
-        self._cached_fit = (normal_images, (final.channels_, final.mean_, final.inv_cov_, final.scale_))
+        # The final fit() and _fit_first() reuse these instead of running the CNN again.
+        self._shared = (normal_images, feats, final)
         return maps
-
-    def __getstate__(self) -> Any:  # pragma: no cover - not pickled in normal use
-        state = dict(self.__dict__)
-        state.pop("_cached_fit", None)
-        return state

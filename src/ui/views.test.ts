@@ -52,6 +52,26 @@ describe("compareView", () => {
     expect(recommendation(t, [clear[0]], 0, "a", name, use)).toEqual([]); // needs two
   });
 
+  it("separates with Japanese marks only in Japanese", () => {
+    const en = (key: MessageKey, vars?: Record<string, string | number>) => tr("en", key, vars);
+    const id = (m: string) => `Method ${m}`;
+    const tied = [row("a", 100, 100, 5), row("b", 100, 100, 1), row("c", 100, 100, 9)];
+    const setting = { size: 128, preprocess: "align" as const };
+    const text = (tr_: typeof t) =>
+      [
+        ...recommendation(tr_, tied, 0, "c", id, () => {}),
+        ...searchResult(tr_, { results: [{ setting, rows: tied }], errors: ["x", "y"], stale: false }, { setting, method: "c" }, id, () => {}),
+      ]
+        .map((e) => e.textContent)
+        .join("\n");
+    expect(text(en)).not.toMatch(/[、・。]/);
+    expect(text(en)).toContain("Method a, Method c");
+    expect(text(en)).toContain("x, y");
+    expect(text(en)).toContain("128 px · ");
+    expect(text(t)).toContain("Method a、Method c");
+    expect(text(t)).toContain("128 px・");
+  });
+
   it("shows the search outcome with no labelled images, and a clear winner", () => {
     const setting = { size: 64, preprocess: "none" as const };
     const none = searchResult(t, { results: [], errors: [], stale: false }, { setting, method: "a" }, name, () => {});

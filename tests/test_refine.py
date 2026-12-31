@@ -87,7 +87,7 @@ def test_detect_reports_the_narrowed_regions():
     assert res["label"] == whole["label"] == "NG" and res["max_score"] == whole["max_score"]
     assert 30 <= res["defect_area"] < 80 < whole["defect_area"]
     regions = defect_mask(det.anomaly_map(defect) >= det.auto_threshold_, 10)
-    narrowed = refine.refine_regions(regions, det.focus_masks(defect[None])[0], 10)
+    narrowed = refine.refine_regions(regions, det.focus_masks(defect[None], [det.anomaly_map(defect)])[0], 10)
     assert res["defect_area"] == narrowed.sum()
 
 
@@ -114,15 +114,51 @@ def test_synthetic_defect_lands_on_the_part_not_the_table():
         assert mask[part].sum() >= 0.6 * mask.sum()
 
 
+# --- trusted_focus ------------------------------------------------------------------
+
+def _squares(*squares, size=40, background=0.0):
+    out = np.full((size, size), background)
+    for y, x, value in squares:
+        out[y:y + 4, x:x + 4] = value
+    return out
+
+
+def test_focus_drops_reactions_much_weaker_than_one_nearby():
+    strength = _squares((10, 10, 0.9), (10, 18, 0.3), (32, 32, 0.3))
+    peak = np.ones((40, 40))                                    # the CNN map says nothing about the place
+    focus = refine.trusted_focus(strength >= 0.2, strength, peak)
+    assert focus[10:14, 10:14].all()
+    assert not focus[10:14, 18:22].any()                        # weak beside a strong one
+    assert focus[32:36, 32:36].all()                            # as weak, but nothing stronger around
+
+
+def test_focus_drops_reactions_away_from_the_peak_of_the_detector():
+    yy, xx = np.mgrid[0:40, 0:40]
+    amap = np.exp(-((yy - 12) ** 2 + (xx - 12) ** 2) / 100.0)   # a hill around the defect
+    strength = _squares((10, 10, 0.5), (10, 20, 0.5))           # on its top, and on its slope
+    focus = refine.trusted_focus(strength >= 0.2, strength, amap)
+    assert focus[10:14, 10:14].all() and focus.sum() == 16
+
+
+def test_focus_without_any_reaction_is_empty():
+    zero = np.zeros((8, 8))
+    assert not refine.trusted_focus(zero > 0, zero, zero).any()
+
+
 # --- choose_refiner -----------------------------------------------------------------
 
-def test_picks_a_refiner_when_the_detector_is_wide():
-    choice, scores = refine.choose_refiner(
-        lambda imgs: _Wide().fit_calibrate(imgs, min_area=10), _normals(), min_area=10,
-        allowed_fpr=0.0, seed=0, candidates=("pixel_zscore",),
+def _choose(candidate, images, **kwargs):
+    whole = _Wide().fit_calibrate(images, min_area=10)
+    return refine.choose_refiner(
+        lambda k: _Wide().fit(images[:k]), whole.auto_threshold_, {"it": candidate}, images, min_area=10, seed=0, **kwargs,
     )
-    assert choice == "pixel_zscore"
-    assert scores["pixel_zscore"] > scores["none"] + refine.MARGIN
+
+
+def test_picks_a_refiner_when_the_detector_is_wide():
+    imgs = _normals()
+    choice, scores = _choose(_Diff().fit_calibrate(imgs, min_area=10), imgs)
+    assert choice == "it"
+    assert scores["it"] > scores["none"] + refine.MARGIN
 
 
 class _Blind(_Diff):
@@ -133,23 +169,24 @@ class _Blind(_Diff):
         return np.zeros(image.shape[:2])
 
 
-def test_keeps_the_regions_when_no_refiner_does_better(monkeypatch):
-    from methods import registry
-    monkeypatch.setattr(registry, "discover_methods", lambda: {"blind": _Blind})
-    choice, scores = refine.choose_refiner(
-        lambda imgs: _Wide().fit_calibrate(imgs, min_area=10), _normals(), min_area=10,
-        allowed_fpr=0.0, seed=0, candidates=("blind",),
-    )
+def test_keeps_the_regions_when_no_refiner_does_better():
+    imgs = _normals()
+    choice, scores = _choose(_Blind().fit_calibrate(imgs, min_area=10), imgs)
     assert choice is None
-    assert scores["blind"] == scores["none"] < 0.5
+    assert scores["it"] == scores["none"] < 0.5
 
 
-def test_too_few_images_choose_nothing():
-    calls = []
-    choice, scores = refine.choose_refiner(
-        lambda imgs: calls.append(1), _normals(refine.MIN_IMAGES - 1), min_area=10, allowed_fpr=0.0, seed=0,
-    )
-    assert (choice, scores, calls) == (None, {}, [])
+def test_judges_with_the_thresholds_of_the_models_that_will_be_used():
+    """With few images, the threshold of a model fitted on fewer still can be far higher (0.80, not 0.16)."""
+    imgs = _normals(6)
+    refiner = _Diff().fit_calibrate(imgs, min_area=10)
+    assert _choose(refiner, imgs)[0] == "it"
+    refiner.auto_threshold_ = 1.1                                # nothing reaches it
+    assert _choose(refiner, imgs)[0] is None
+
+
+def test_enough_images_to_hold_some_out():
+    assert not refine.can_choose(refine.MIN_IMAGES - 1) and refine.can_choose(refine.MIN_IMAGES)
 
 
 # --- RefinedLocalization ----------------------------------------------------------
@@ -165,7 +202,8 @@ def test_fit_calibrate_chooses_and_fits_the_refiner_on_every_image():
     assert det.refine_["scores"]["none"] < det.refine_["scores"][det.refine_["method"]]
     defect = imgs[0].copy()
     defect[10:16, 10:16] = 0.9
-    focus = det.focus_masks(np.stack([defect, imgs[1]]))
+    shown = np.stack([defect, imgs[1]])
+    focus = det.focus_masks(shown, det.anomaly_maps(shown))
     assert focus[0].shape == (40, 40) and focus[0][10:16, 10:16].mean() > 0.8
     assert focus[0].sum() < 80
     # The detector's own maps and threshold do not change.
@@ -173,14 +211,19 @@ def test_fit_calibrate_chooses_and_fits_the_refiner_on_every_image():
     assert det.auto_threshold_ == plain.auto_threshold_
 
 
+def test_too_few_images_choose_nothing():
+    det = _WideRefined().fit_calibrate(_normals(refine.MIN_IMAGES - 1), min_area=10)
+    assert det.refine_ is None and det.refiner_ is None
+
+
 def test_refine_off_gives_no_focus():
     det = _WideRefined({"refine": False}).fit_calibrate(_normals(), min_area=10)
     assert det.refine_ is None
-    assert det.focus_masks(_normals(2)) == [None, None]
+    assert det.focus_masks(_normals(2), [np.zeros((40, 40))] * 2) == [None, None]
 
 
 def test_other_detectors_give_no_focus():
-    assert _Wide().fit(_normals()).focus_masks(_normals(3)) == [None, None, None]
+    assert _Wide().fit(_normals()).focus_masks(_normals(3), [np.zeros((40, 40))] * 3) == [None, None, None]
 
 
 @pytest.mark.parametrize("mid", ["patchcore_cnn", "padim_cnn"])

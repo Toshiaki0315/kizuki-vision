@@ -305,12 +305,23 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
     # --- VisualAnomalyDetectorBase -------------------------------------------
 
     def fit(self, normal_images: np.ndarray):
-        cached = getattr(self, "_cached_features", None)
-        self._cached_features = None
-        if cached is not None and cached[0] is normal_images:
-            _, feats, core = cached
-            return self._fit_bank(*_flatten(feats), core)
-        return self._fit_features(self._features(normal_images))
+        shared = self._shared_for(normal_images)
+        if shared is None:
+            return self._fit_features(self._features(normal_images))
+        _, feats, core = shared
+        return self._fit_bank(*_flatten(feats), core)
+
+    def _fit_without(self, patches, owners, core, dropped) -> "PatchcoreCnnDetector":
+        """A detector fitted without the ``dropped`` patches, its memory bank the rest of ``core``."""
+        return type(self)(self.params)._fit_bank(patches[~dropped], owners[~dropped], _keep_rows(core, dropped))
+
+    def _fit_first(self, images: np.ndarray, k: int) -> "PatchcoreCnnDetector":
+        shared = self._shared_for(images)
+        if shared is None:
+            return super()._fit_first(images, k)
+        _, feats, core = shared
+        patches, owners = _flatten(feats)
+        return self._fit_without(patches, owners, core, owners >= k)
 
     def score_map(self, image: np.ndarray) -> np.ndarray:
         return self._maps_from_features(self._features(image[None]), image.shape[:2])[0]
@@ -367,17 +378,10 @@ class PatchcoreCnnDetector(RefinedLocalization, VisualAnomalyDetectorBase):
         maps: List[np.ndarray] = []
         for held in folds:
             held_t = torch.as_tensor(np.asarray(held), device=patches.device)
-            in_fold = torch.isin(owners, held_t)
-            fold = type(self)(self.params)
-            fold._fit_bank(patches[~in_fold], owners[~in_fold], _keep_rows(core, in_fold))
+            fold = self._fit_without(patches, owners, core, torch.isin(owners, held_t))
             maps.extend(fold._maps_from_features(feats[held_t], normal_images.shape[1:3]))
-        self._cached_features = (normal_images, feats, core)  # reused by the final fit()
+        self._shared = (normal_images, feats, core)  # reused by the final fit() and by _fit_first()
         return maps
-
-    def __getstate__(self) -> Any:  # pragma: no cover - not pickled in normal use
-        state = dict(self.__dict__)
-        state.pop("_cached_features", None)
-        return state
 
 
 def _flatten(feats):

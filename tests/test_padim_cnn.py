@@ -121,6 +121,18 @@ def test_fit_calibrate_runs_the_cnn_once_for_training(monkeypatch):
     monkeypatch.setattr(pd.PadimCnnDetector, "_features", lambda self, x: calls.append(len(x)) or real(self, x))
     pd.PadimCnnDetector({"refine": False}).fit_calibrate(_normals(6), min_area=4)
     assert calls == [6]
+    calls.clear()
+    det = pd.PadimCnnDetector().fit_calibrate(_normals(6), min_area=4)
+    assert calls == [6, 12]  # and the synthetic defects to choose how to narrow the regions
+    assert det._shared is None  # the features are not kept
+
+
+def test_a_model_of_the_first_images_does_not_use_the_others():
+    imgs = _normals(6)
+    det = pd.PadimCnnDetector({"refine": False})
+    det._held_out_maps(imgs, np.array_split(np.arange(6), 3))
+    first, plain = det._fit_first(imgs, 4), pd.PadimCnnDetector().fit(imgs[:4])
+    np.testing.assert_allclose(first.mean_.numpy(), plain.mean_.numpy(), atol=1e-6)
 
 
 def test_fit_calibrate_gives_the_same_model_as_fit():

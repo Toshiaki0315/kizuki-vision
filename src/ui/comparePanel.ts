@@ -200,7 +200,7 @@ export class ComparePanel {
         setting,
         rows: tasks.flatMap((task, i) => (sameSetting(task.setting, setting) && out.results[i] ? [out.results[i]!] : [])),
       })),
-      errors: out.errors.map((e) => `${settingLabel(this.t, e.task.setting)}・${this.host.methodName(e.task.method)}`),
+      errors: out.errors.map((e) => `${settingLabel(this.t, e.task.setting)}${this.t("partSeparator")}${this.host.methodName(e.task.method)}`),
     };
     this.render();
   }

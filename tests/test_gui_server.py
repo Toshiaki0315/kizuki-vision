@@ -164,7 +164,7 @@ def test_analysis_sends_the_focus_regions_narrow_to(dataset, monkeypatch):
 
     focus = np.zeros((32, 32), dtype=bool)
     focus[8:16, 8:24] = True
-    monkeypatch.setattr(PixelZscoreDetector, "focus_masks", lambda self, images: [focus] * len(images))
+    monkeypatch.setattr(PixelZscoreDetector, "focus_masks", lambda self, images, maps: [focus] * len(images))
     monkeypatch.setattr(PixelZscoreDetector, "refine_", {"method": "pca_patch", "scores": {"none": 0.1, "pca_patch": 0.8}}, raising=False)
     res = _call(gs.EngineState(), cmd="analyze_all", method="pixel_zscore", dataset=str(dataset), size=32)["result"]
     assert res["fit"]["refine"] == {"method": "pca_patch", "scores": {"none": 0.1, "pca_patch": 0.8}}

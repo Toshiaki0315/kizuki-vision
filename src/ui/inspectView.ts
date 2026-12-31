@@ -1,5 +1,4 @@
 /** What the inspection tab says about a test image and the dataset: the numbers, and the normal images compared with. */
-import type { Lang } from "../lib/i18n";
 import type { ImageEvaluation, Session } from "../lib/session";
 import { fmt, h, pct } from "./dom";
 import { decodePng, drawInput, drawPlace, VIEW_SIZE } from "./draw";
@@ -21,7 +20,7 @@ export function testMetrics(t: Tr, s: Session, ev: ImageEvaluation): HTMLElement
 }
 
 /** The numbers over all test images. */
-export function summaryMetrics(t: Tr, lang: Lang, s: Session, methodName: (id: string) => string): HTMLElement[] {
+export function summaryMetrics(t: Tr, s: Session, methodName: (id: string) => string): HTMLElement[] {
   const sum = s.summary();
   const accuracy = sum.accuracy === null ? t("na") : `${pct(sum.accuracy)} (${sum.correct}/${sum.labelled})`;
   return [
@@ -30,17 +29,17 @@ export function summaryMetrics(t: Tr, lang: Lang, s: Session, methodName: (id: s
     ...metricRow(t("fpr"), withCi(t, pct(sum.fpr), sum.fprCi), "bad"),
     ...metricRow(t("meanIou"), fmt(sum.meanIou)),
     ...metricRow(t("pixelAuroc"), fmt(s.result.pixel_auroc ?? null)),
-    ...refineRow(t, lang, s, methodName),
+    ...refineRow(t, s, methodName),
   ];
 }
 
 /** Which pixel-level method a CNN method narrows its regions with (methods/refine.py). */
-function refineRow(t: Tr, lang: Lang, s: Session, methodName: (id: string) => string): HTMLElement[] {
+function refineRow(t: Tr, s: Session, methodName: (id: string) => string): HTMLElement[] {
   const refine = s.result.fit.refine;
   if (!refine) return [];
   const scores = Object.entries(refine.scores)
     .map(([id, v]) => `${id === "none" ? t("refineAsFound") : methodName(id)} ${v.toFixed(2)}`)
-    .join(lang === "ja" ? "、" : ", ");
+    .join(t("listSeparator"));
   return [
     h("dt", { title: t("refineHint", { scores }) }, t("refine")),
     h("dd", {}, refine.method ? methodName(refine.method) : t("refineNone")),
