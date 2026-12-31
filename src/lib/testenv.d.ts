@@ -1,4 +1,5 @@
 // Values vite.config.ts hands to the tests through `inject`.
+/// <reference types="vite/client" />
 import "vitest";
 
 declare module "vitest" {

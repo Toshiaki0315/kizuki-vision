@@ -1103,6 +1103,25 @@ describe("races and redraws", () => {
     expect(shown().textContent).toContain("学習から外した 1 枚は使っていません");
   });
 
+  it("keeps the normal image on the page while the threshold moves, so the page does not jump", async () => {
+    await startApp(undefined, (e) => {
+      const plain = e.analyzeAll.getMockImplementation()!;
+      e.analyzeAll.mockImplementation(async (m, d, o) => ({ ...(await plain(m, d, o)), compares: "position", mean_png: "m" }));
+    });
+    const compared = document.querySelector<HTMLElement>(".compared")!;
+    // Reading the chart's size lays the page out: anything hidden by then makes it shorter for a moment.
+    const hidden: boolean[] = [];
+    Object.defineProperty(document.querySelector("canvas.histogram")!, "clientWidth", {
+      get: () => (hidden.push(compared.hidden), 400),
+    });
+    const slider = document.querySelector<HTMLInputElement>("input[type=range]")!;
+    slider.value = "0.7";
+    slider.dispatchEvent(new Event("input"));
+    await settle();
+    expect(hidden.length).toBeGreaterThan(0);
+    expect(hidden).not.toContain(true);
+  });
+
   it("leaves the normal image out when the engine does not tell", async () => {
     await startApp();
     expect(document.querySelector<HTMLElement>(".compared")!.hidden).toBe(true);

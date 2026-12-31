@@ -177,6 +177,14 @@ def test_app_asks_for_the_macos_its_packages_need():
     assert minimum >= max((int(a), int(b)) for a, b in tags)
 
 
+def test_app_declares_its_languages():
+    """macOS shows its own panels (choosing a folder) in English unless the app says it speaks more."""
+    import plistlib
+
+    info = plistlib.loads((ROOT / "src-tauri" / "Info.plist").read_bytes())
+    assert sorted(info["CFBundleLocalizations"]) == sorted(p.stem for p in (ROOT / "src" / "i18n").glob("*.json"))
+
+
 def test_copies_the_python_behind_a_link(setup, tmp_path):
     # uv names a minor version (cpython-3.13-...) by a link to the real install. Copying the
     # link would put this Mac's path into the app and strip uv's own Python.

@@ -6,6 +6,7 @@ import type { TrainingVotes } from "../lib/consensus";
 import { t as tr, type MessageKey } from "../lib/i18n";
 import type { EnvStatus } from "../lib/setup";
 import { wilson } from "../lib/summary";
+import styles from "../styles.css?raw";
 import { compareControls, compareTable, nextSort, recommendation, searchResult } from "./compareView";
 import { failureMessage, runExport } from "./exportRun";
 import { methodList, votesItem } from "./lists";
@@ -187,5 +188,34 @@ describe("runExport", () => {
     expect(failureMessage(t, out as Extract<typeof out, { ok: false }>)).toBe(
       `${t("exportFailed", { error: "disk full" })} ${t("exportLeft", { path: "/o/x" })}`,
     );
+  });
+});
+
+describe("compareControls", () => {
+  it("gives a long error a line of its own, so the buttons keep their shape", () => {
+    const controls = compareControls(t, {
+      compareProgress: null,
+      missing: 2,
+      analysed: 12,
+      searchProgress: null,
+      errors: ["手法 a (a long message) ".repeat(20)],
+      onCompare: vi.fn(),
+      onSearch: vi.fn(),
+      onCancelSearch: vi.fn(),
+    });
+    const sheet = document.createElement("style");
+    sheet.textContent = styles;
+    document.head.append(sheet);
+    document.body.append(controls);
+    try {
+      expect(getComputedStyle(controls).flexWrap).toBe("wrap");
+      expect(getComputedStyle(controls.querySelector(".error-text")!).flexBasis).toBe("100%");
+      const buttons = [...controls.querySelectorAll("button")];
+      expect(buttons).toHaveLength(2);
+      for (const b of buttons) expect(getComputedStyle(b).flexShrink).toBe("0");
+    } finally {
+      sheet.remove();
+      controls.remove();
+    }
   });
 });

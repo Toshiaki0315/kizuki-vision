@@ -118,7 +118,9 @@ h4.pros { color: var(--ok); }
 h4.cons { color: var(--ng); }
 .compare { overflow-x: auto; }
 .hint { color: var(--muted); margin: -4px 0 8px; font-size: 12px; line-height: 1.4; }
-.compare-controls { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.compare-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
+.compare-controls button { flex-shrink: 0; }
+.compare-controls .error-text { flex-basis: 100%; overflow-wrap: anywhere; } /* its own line: engine errors can be long */
 .compare-controls:empty { display: none; }
 .action { background: #1f6feb; border: none; border-radius: 6px; padding: 4px 12px; color: #fff; }
 .progress { color: var(--accent); }

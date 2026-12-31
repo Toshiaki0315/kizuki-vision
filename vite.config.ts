@@ -19,6 +19,8 @@ export default defineConfig({
   },
   test: {
     provide: { coverage },
+    // Hand the real style sheet to the tests that check it (it is empty otherwise).
+    css: { include: [/styles\.css/] },
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],

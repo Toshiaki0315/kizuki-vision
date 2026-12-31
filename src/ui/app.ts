@@ -739,7 +739,9 @@ export class App {
     this.refreshStatus();
     this.renderListTabs();
     const s = this.session;
-    this.refs.compared.hidden = true; // shown again with a test image
+    // Only a test image has normal images to show. Do not hide them for one even for a moment: drawing the
+    // chart lays the page out, and a page that is shorter just then scrolls back to its top.
+    if (!s || this.listMode === "train") this.refs.compared.hidden = true;
     if (!s) return;
     this.refs.summary.replaceChildren(...summaryMetrics(this.t, s, (id) => this.methodName(id)));
     if (this.listMode === "train") this.training.render(s);
@@ -853,6 +855,7 @@ export class App {
 
   /** The centre and metrics of a dataset without test images: nothing to show. */
   private renderNoTestView() {
+    this.refs.compared.hidden = true;
     this.refs.viewTitle.replaceChildren(this.t("viewPanel"));
     for (const canvas of Object.values(this.refs.views)) canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
     this.drawScores(-1);
